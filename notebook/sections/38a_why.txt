@@ -1,0 +1,85 @@
+%% md
+# Part J. A second harness
+
+Part H ended with a student that works differently and is right about as often as before: 8 of 34 questions after the training,
+7 before. This part asks the question the other way round. We keep the model as it comes, untrained, and change what happens
+around it. First we measure where the first harness lost its questions. Then we build a second harness, choose its last step by
+a rule, and test it on fresh questions under new sealed predictions, against OpenResearcher-30B's own answers to the same questions.
+
+## 38 · Where the first harness lost its questions
+
+**Theory.** In the first harness every search comes back as a screen of links, each with a preview of 180 characters, and the
+model has to decide which page to open. Section 32 counted what that costs. A page with the answer was on the untrained model's
+screen for 24 of the 34 questions, and it opened one on 6. So the model often stood next to the answer without seeing it.
+
+Two measurements, made on stored records before any new GPU time, decided what to change. The first replays the searches the
+two models really made and asks whether a longer preview would have shown the answer. The second takes the question itself as
+the only search and asks how far down its results the pages with the answer lie.
+
+%% code
+# ---- would a longer preview have shown the answer? the sealed test's own searches, laid out again (no model calls) ----
+exposure = json.loads((RUNS / "data" / "exposure.json").read_text(encoding="utf-8"))
+layouts = exposure["layouts"]
+shown_as = ["preview of 180 characters, 14 results", "start of the page, 5 x 380 words", "best passage, 5 x 150 words",
+            "best passage, 5 x 300 words", "best new passage with the question, 10 x 100"]
+print(f"  {'what a results screen shows for each page':<48}{'answer on screen, base':>24}{'trained':>9}{'tokens a screen':>17}")
+print("  " + "-" * 98)
+for name in shown_as:
+    v_b, v_t = layouts[name]["base_test"], layouts[name]["trained_test"]
+    print(f"  {name:<48}{v_b['questions']:>17} of {N}{v_t['questions']:>9}{v_b['tokens_per_search']:>17,}")
+print(f"\n  questions whose gold page states the answer at all: {exposure['answer_on_gold_page']['base_test']} of {N}")
+
+%% md
+A "best passage" is the stretch of a page that shares the most words with the search, and a "new" one is a passage the model has
+not been shown before. These layouts were never served to a model: the replay only asks whether the answer's words would have
+stood on the screen.
+
+%% code
+# ---- how deep one search must read: the question itself as the search, on 58 questions (the used 34 and 24 for trial) ----
+depth = json.loads((RUNS / "vm" / "reading" / "runs_eval" / "depth.json").read_text(encoding="utf-8"))
+reach_k = [int(k) for k in depth["gold whole"]]
+nq = depth["questions"]
+print(f"  {'pages read, best first':<38}" + "".join(f"{k:>6}" for k in reach_k))
+print("  " + "-" * (38 + 6 * len(reach_k)))
+for key, name in (("gold whole", "a gold page: the whole question"), ("gold sentences", "a gold page: one sentence at a time"),
+                  ("evidence whole", "an evidence page: the whole question")):
+    print(f"  {name:<38}" + "".join(f"{depth[key][str(k)]:>6}" for k in reach_k))
+print(f"\n  each count is a question, of {nq}, with such a page among the first k results")
+plan_t = json.loads((RUNS / "vm" / "reading" / "runs_eval" / "planner_test" / "choice_base.json").read_text(encoding="utf-8"))
+print(f"\n  25 pages read per question, three ways to spend them ({plan_t['questions']} questions)")
+for way, name in (("whole", "the question itself, one search"), ("both", "the question and four planned searches"),
+                  ("planned", "five searches planned by the model")):
+    r_ = plan_t["reach"][way]
+    print(f"    {name:<44}gold page on {r_['gold']:>3}, evidence on {r_['evidence']:>3}")
+
+%% code
+# ---- the reach of one search, drawn ----
+fig, ax = plt.subplots(figsize=(8.6, 3.5))
+for key, name, color in (("gold whole", "the whole question", F.C1), ("gold sentences", "one sentence at a time", F.MUTED)):
+    ys = [depth[key][str(k)] for k in reach_k]
+    ax.plot(reach_k, ys, "o-", color=color, lw=2, ms=4.5, label=name)
+g75 = depth["gold whole"]["75"]
+ax.axvline(75, color=F.INK2, lw=1, ls="--")
+ax.text(70, 4, "the second harness\nreads 75 pages", fontsize=8.4, color=F.INK2, ha="right")
+ax.axvline(15, color=F.GRID, lw=1, ls="--")
+ax.text(16, 40, "about one screen\nof the first harness", fontsize=8.4, color=F.INK2)
+ax.set_xscale("log")
+ax.set_xticks(reach_k, [str(k) for k in reach_k])
+ax.minorticks_off()
+ax.set_ylim(0, nq)
+ax.set_xlabel("results read, best first")
+ax.set_ylabel(f"questions of {nq} with a gold page")
+ax.legend(loc="upper left", fontsize=8.4, title="what is searched", title_fontsize=8.4)
+finish(fig, "38_depth", f"Read 75 results of the question itself, and a gold page is among them for {g75} of {nq} questions",
+       sub="one search with no model involved; the search engine is the one of section 15")
+
+%% md
+**Longer previews would have helped a little, and reading deeper helps a lot.** With the passage of each page that fits
+the search best, the answer would have stood on the screen for 18 to 21 of the 34 questions, against 14 with previews of 180
+characters. The answer often stands in a part of the page that the words of the search do not point to, so even a better preview
+misses it.
+
+Depth is the larger lever. The question itself, used as one search, has a gold page among its first 5 results on 15 of 58
+questions, among its first 75 on 47, and among its first 200 on 51. Searching one sentence at a time reaches fewer. So do searches
+that the model plans from several sides: for the same 25 pages they reach a gold page on 18 questions, against 31 for the question
+itself. So the second harness starts by reading the question's own first 75 results, before the model makes its first call.

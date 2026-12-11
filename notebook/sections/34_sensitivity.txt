@@ -1,0 +1,63 @@
+%% md
+## 33 · Would another choice have changed the answer?
+
+**Theory.** The main result rests on choices we sealed: one judge, all launched questions, unanswered counted as wrong. A
+result worth keeping should survive if one of them had been made differently. So we run the same test again with
+each choice changed in turn. These rows can weaken the main result or support it, but they never replace it.
+
+%% code
+# ---- the same test under other choices ----
+settled_path = RUNS / "judge" / "adjudicated.json"
+settled = {(r["system"], r["query_id"]): r["correct"]
+           for r in json.loads(settled_path.read_text(encoding="utf-8"))["rows"]} if settled_path.exists() else {}
+disputes = [r for r in graded_rows if r["system"] in ("base", "trained") and r["qwen"] != r["haiku"]]
+
+
+def line(name: str, use: list[str], lab) -> dict:
+    tt, bb = [lab("trained", q) for q in use], [lab("base", q) for q in use]
+    m, g = mcnemar_exact(tt, bb), paired_bootstrap(tt, bb)
+    return {"name": name, "n": len(use), "base": sum(bb), "trained": sum(tt), "diff": g["diff"], "low": g["low"], "high": g["high"],
+            "p": m["p_one_sided"]}
+
+
+answered_both = [q for q in ids if runs_["base"][q]["end"] == "answered" and runs_["trained"][q]["end"] == "answered"]
+checks = [line("the sealed test", ids, is_right), line("the second judge decides", ids, lambda s, q: is_right(s, q, "haiku")),
+          line("disputes settled by a third judge", ids, lambda s, q: int(settled.get((s, q), is_right(s, q)))),
+          line("only where both gave an answer", answered_both, is_right), line("with a last answer where none was given", ids,
+              right_in_the_end)]
+given = sum(runs_[s][q]["end"] == "answered" for s in ("base", "trained") for q in ids)
+left_out = json.loads((VM_RUN / "runs_chain" / "control.json").read_text(encoding="utf-8"))["left_out"]["test_base_general"]
+print(f"  the two judges differ on {len(disputes)} of the {given} answers given in the test")
+print(f"  the control of the sixth note was left out: {left_out}\n")
+print(f"  {'':<42}{'questions':>10}{'base':>6}{'trained':>9}{'difference':>12}   {'95% interval':<18}{'one-sided p':>12}")
+print("  " + "-" * 111)
+for c in checks:
+    span = f"{100 * c['low']:+.1f} to {100 * c['high']:+.1f}"
+    print(f"  {c['name']:<42}{c['n']:>10}{c['base']:>6}{c['trained']:>9}{100 * c['diff']:>+12.1f}   {span:<18}{c['p']:>12.3f}")
+fig, ax = plt.subplots(figsize=(8.8, 2.8))
+for y, c in zip(range(len(checks))[::-1], checks):
+    main_row = c["name"] == "the sealed test"
+    ax.plot([100 * c["low"], 100 * c["high"]], [y, y], color=F.C2 if main_row else "#b9b7b0", lw=3, solid_capstyle="round")
+    ax.plot(100 * c["diff"], y, "o", color=F.C2 if main_row else F.INK2, ms=8)
+ax.axvline(0, color=F.INK2, lw=1, ls="--")
+ax.set_yticks(range(len(checks))[::-1], [c["name"] + ("" if c["n"] == N else f", {c['n']} questions") for c in checks])
+ax.set_ylim(-0.6, len(checks) - 0.4)
+ax.set_xlabel("trained minus base, in points")
+ax.grid(axis="y", visible=False)
+finish(fig, "33_sensitivity", f"The interval holds zero under {sum(c['low'] <= 0 <= c['high'] for c in checks)} of {len(checks)} "
+                              f"sets of choices",
+       sub="difference in accuracy with its 95% interval; the first row is the test we sealed")
+
+%% md
+**Every choice leads to the same answer.** The interval holds zero in all five rows. The two judges differ on one of the 17 answers given in the test, and on one answer of the 30B model. In the test the trained model wrote "and" where the official answer has "&", and the question
+asks for the exact wording. The sealed judge counts it as wrong, the second judge as right, and a third judge sides with the first. Only five questions were answered by both models, and both are right on all five. With the last answers
+counted, the base model comes out one question ahead.
+
+One larger choice stays untested, and it shapes every word the models write. Both used a temperature of 0.6 and no presence penalty, the setting that Qwen's model card suggests
+for precise tasks. For general tasks it suggests a temperature of 1.0, so that less likely words come up more often, and a penalty on words already used in the same reply. Another study
+reports 45.8% on the whole benchmark for the same untrained model ([arXiv 2612.02821](https://arxiv.org/abs/2612.02821)), with the same search model and previews of the same
+length. It does not say which setting it used. Our untrained model comes nowhere near that, so some of what our training repaired may be something our setting had brought
+out.
+
+We planned a control for this, the untrained model under the other setting. It was the sixth note, to be run at the end if there was time, inside a limit of 7.2 hours that we had set ourselves. When its turn came
+18 minutes were left, and it needed 54. Whoever repeats this study should start there.

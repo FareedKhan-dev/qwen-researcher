@@ -1,0 +1,53 @@
+%% md
+## 4 · The offline pipeline in numbers
+
+**Theory.** The expensive part of teaching research is making examples of it. A teacher needs dozens of
+searches for one question, most of them lead nowhere, and a paid search API charges for every one. The paper's
+idea is to pay for the live web once. For each question, one round of live search, made with the question and
+its answer together, collects the pages that support the answer. Those **gold pages** are mixed into 15 million
+ordinary web pages, and everything after that is local: the search engine, the teacher's 16 tries per question,
+and the training. The teacher never sees the answer. The gold pages only guarantee that a good search can
+succeed.
+
+The next cell lays out the paper's own numbers, with the place in its source where each one stands.
+
+%% code @source qrkit.paper:PAPER
+# ---- the pipeline's numbers, and where each was read ----
+from qrkit import paper
+
+show = ["questions", "gold documents", "corpus documents", "tries per question", "trajectories", "correct trajectories",
+        "teacher GPUs", "student GPUs", "training steps"]
+print(f"  {'what':<24}{'value':>26}   where")
+print("  " + "-" * 100)
+for k in show:
+    v, src = PAPER[k]
+    print(f"  {k:<24}{(f'{v:,}' if isinstance(v, int) else v):>26}   {src}")
+
+%% code
+# ---- what each stage cost them in GPU hours, next to the one card we have ----
+hours = [("teacher writes 97,632 trajectories", 64 * 48, "64 H100 for 2 days", F.C2),
+         ("embed 15M pages for search", 8 * 8, "8 A100 for 8 hours", F.C1),
+         ("fine-tune the 30B student", 8 * 8, "8 H100 for 8 hours", F.C5),
+         ("our whole GPU budget", config.VM_HARD_STOP_HOURS, "1 A6000, training and tests", F.C3)]
+print(f"  {'stage':<38}{'GPU hours':>11}   hardware")
+print("  " + "-" * 78)
+for name, h, hw, _ in hours:
+    print(f"  {name:<38}{h:>11,.0f}   {hw}")
+fig, ax = plt.subplots(figsize=(9.0, 2.7))
+for i, (name, h, hw, color) in enumerate(reversed(hours)):
+    ax.barh(i, h, color=color, height=0.62)
+    ax.text(h * 1.12, i, f"{h:,.0f} h   {hw}", va="center", fontsize=8.2, color=F.INK2)
+ax.set_yticks(range(len(hours)), [x[0] for x in reversed(hours)])
+ax.set_xscale("log")
+ax.set_xlim(1, 60000)
+ax.set_xlabel("GPU hours (log scale)")
+ax.grid(axis="y", visible=False)
+finish(fig, "04_gpu_hours", f"Writing the trajectories took {hours[0][1] / hours[2][1]:.0f} times the GPU hours of learning from them",
+       sub="GPU hours by stage as the paper reports them, with our cap below; an H100 also does more per hour than an A6000")
+
+%% md
+**The trajectories are the expensive part, and they are free to download.** The teacher's 3,072 H100 hours are
+48 times what training the student took. So we do not repeat them. We train on the trajectories the authors
+released, rebuild the closed web they were made in, and test whether the recipe carries over to a model with
+about an eighth of their student's parameters. Part I then runs the first half of the pipeline on a small scale, with a Qwen teacher in
+place of GPT-OSS-120B.

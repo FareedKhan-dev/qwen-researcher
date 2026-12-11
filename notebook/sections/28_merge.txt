@@ -1,0 +1,58 @@
+%% md
+## 27 · Back into one model
+
+**Theory.** The test server should not know that there was a correction. So we add it into the matrices, W + s·B·A, and save a
+model of the old shape. Two things can go wrong here without any error message. The addition itself can lose
+precision, because the model is stored in 16-bit numbers and the correction is small. And the server can run the
+saved model in a slightly different way from the library that trained it.
+
+We check both by asking for the same thing twice. On two fixed texts we compare the probability that each version
+gives to every token. If two versions are the same model, they differ only by rounding. The base model showed us in
+section 19 how large rounding is.
+
+%% code
+# ---- six comparisons on the same 2,046 tokens, from rounding to real change ----
+CHECKS = VM_RUN / "runs_checks"
+
+
+def check(name: str) -> dict:
+    return json.loads((CHECKS / f"{name}_parity.json").read_text(encoding="utf-8"))
+
+
+steps_ = [("merged against model plus correction, both in 32 bits", check("merge_trained"), F.C3),
+          ("16 bits against 32 bits, base model", check("hf_bf16_base_vs_fp32"), F.MUTED),
+          ("16 bits against 32 bits, trained model", check("hf_bf16_trained_vs_fp32"), F.MUTED),
+          ("our server against 32 bits, base model", check("vllm_base_vs_fp32"), F.C1),
+          ("our server against 32 bits, trained model", check("vllm_trained_vs_fp32"), F.C1),
+          ("trained against base: what training changed", check("adapter_effect_trained"), F.C2)]
+print(f"  {'average difference in log-probability per token':<58}{'average':>9}{'largest':>9}")
+print("  " + "-" * 76)
+for name, c, _ in steps_:
+    print(f"  {name:<58}{c['mean_abs']:>9.4f}{c['max_abs']:>9.2f}")
+gate27 = json.loads((CHECKS / "parity_trained.json").read_text(encoding="utf-8"))
+print(f"\n  the server's gate, set before the base test: {'passed' if gate27['ok'] else 'FAILED'}")
+assert gate27["ok"] and steps_[0][1]["ok"]
+fig, ax = plt.subplots(figsize=(9.0, 2.8))
+for y, (name, c, color) in zip(range(len(steps_))[::-1], steps_):
+    ax.plot(c["mean_abs"], y, "o", color=color, ms=10)
+    ax.text(c["mean_abs"] * 1.22, y, f"{c['mean_abs']:.3f}", va="center", fontsize=8.6, color=F.INK2)
+ax.set_xscale("log")
+ax.set_xlim(0.0005, max(c["mean_abs"] for _, c, _ in steps_) * 2.2)
+ax.set_yticks(range(len(steps_))[::-1], [s[0] for s in steps_])
+ax.set_ylim(-0.6, len(steps_) - 0.4)
+ax.set_xlabel("average difference per token (log scale)")
+ax.grid(axis="y", visible=False)
+finish(fig, "27_merge", f"Training changed the model {steps_[5][1]['mean_abs'] / steps_[4][1]['mean_abs']:.0f} times more than "
+                        f"serving it does",
+       sub="average absolute difference in log-probability over the tokens of two fixed texts")
+
+%% md
+**Nothing was lost on the way back.** Adding the correction into the matrices changes a token's log-probability by 0.001 on average. Serving the result in 16 bits moves it by
+0.04, less than the 0.07 of the base model, so the gate we had set for the base model passes. What the training did is of another size altogether: 1.46 per token, 35 times the
+effect of serving.
+
+That last number is large for a reason. The two texts are the opening of two research sessions, and most of their tokens are instructions and a page of results. The
+student was never graded on such tokens, so nothing held its predictions there in place.
+
+**Part G, in short.** A correction of 130 million numbers learned from 480 lessons in 83 minutes, within 26 of the card's 48 GB. It predicts the teacher's next word better on lessons it
+never saw, and it is now part of a model of the old shape, checked on the server that runs the test. Whether it does better research is Part H.

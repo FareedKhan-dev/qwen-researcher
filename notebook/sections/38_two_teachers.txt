@@ -1,0 +1,59 @@
+%% md
+## 37 · One question, two teachers
+
+Numbers hide style. So here is one question that both teachers answered correctly, step by step. Of all such questions we take the one
+that needed the fewest calls from the two together.
+
+%% code
+# ---- the same question, side by side ----
+def steps_of(calls_: list[tuple[str, dict]], pages: list[str]) -> list[str]:
+    """One short line per call: what was asked, or which page was opened."""
+    out = []
+    for (name, args), page in zip(calls_, pages):
+        kind = name.split(".")[-1]
+        head = " ".join(page.splitlines()[0].split()) if page else ""
+        head = re.sub(r"^\[\d+\]\s*", "", head)
+        if kind == "search":
+            out.append(f"search  {args.get('query', '')}")
+        elif kind == "find":
+            out.append(f"find    \"{args.get('pattern', '')}\"")
+        else:
+            if page.startswith(("Error", "An unexpected", "Invalid")):
+                asked_for = str(args.get("id", ""))
+                out.append("open    no such page: " + re.sub(r"^https?://(www\.)?", "", asked_for) if asked_for.startswith("http")
+                           else f"open    no link with the number {asked_for}")
+                continue
+            out.append("open    " + re.sub(r"\s*\(https?://(?:www\.)?([^/)]+).*", r" · \1", head))
+    return out
+
+
+both_right_t = [(sum(r["calls"].values()) + int(oss.loc[(r["qid"], s)].calls), r["qid"], s)
+                for r in qwen_t for s in (42, 43) if ok("qwen", r["qid"]) and ok(f"gptoss{s}", r["qid"])]
+_, qid_t, seed_t = min(both_right_t)
+pick_t = next(r for r in qwen_t if r["qid"] == qid_t)
+row_t = convert.harmony_to_qwen(released.read_row(qid_t, seed_t))
+left_ = steps_of(convert.calls_of(pick_t["messages"]), [m["content"] for m in pick_t["messages"] if m["role"] == "tool"])
+right_ = steps_of(convert.calls_of(row_t), [m["content"] for m in row_t if m["role"] == "tool"])
+print(textwrap.fill(f"question {pick_t['qid']}: {' '.join(pick_t['question'].split())}", width=116, initial_indent="  ",
+                    subsequent_indent="  "))
+print(f"  gold answer: {pick_t['gold']}\n")
+print(f"  {'Qwen3.8-Flash-Next':<60}GPT-OSS-120B")
+print("  " + "-" * 118)
+for i in range(max(len(left_), len(right_))):
+    a_, b_ = (textwrap.wrap(x[i], 54)[:2] if i < len(x) else [""] for x in (left_, right_))
+    for j in range(max(len(a_), len(b_))):
+        print(f"  {(a_[j] if j < len(a_) else ''):<60}{b_[j] if j < len(b_) else ''}")
+print("  " + "-" * 118)
+print(f"  {released.exact_answer(pick_t['answer'])[:56]:<60}{released.exact_answer(row_t[-1]['content'])[:56]}")
+
+%% md
+**Both find the county early, and then they check it in different ways.** Qwen names Calaveras County in its second search. After that it only wants a page that
+says so, and four of its five openings fail before one works. GPT-OSS-120B opens two pages that settle the matter by its fourth call. Then it makes eight
+more, to rule out a military camp, a place in Ohio and whatever else might carry the name.
+
+That second style is the one our student was trained on. Section 21 showed the same thing in numbers: most lessons have the answer on screen early, and
+go on checking.
+
+**Part I, in short.** A Qwen model writes lessons in the same loop, on a laptop, and solves about as many questions as the paper's teacher did. What limits the number of
+usable lessons is how strictly we check them. The paper's 97,632 trajectories took 64 large GPUs two days, and this is why we were glad to start
+from them.

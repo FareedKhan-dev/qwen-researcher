@@ -1,0 +1,15 @@
+{"t": 1796838772.6242602, "event": "create", "vm": 1207609, "flavor": "A6000-spot", "usd_per_hour": 0.4}
+{"t": 1796842359.5871358, "event": "delete", "vm": 1207609}
+{"t": 1796870997.9564607, "event": "create", "vm": 1208171, "flavor": "A6000-spot", "usd_per_hour": 0.4}
+{"t": 1796875698.5268776, "event": "delete", "vm": 1208171, "note": "deleted by him in the console; time worked back from the provider's credit"}
+{"t": 1796889264.1776035, "event": "create", "vm": 1208565, "flavor": "A6000", "usd_per_hour": 0.5}
+{"t": 1796907256.4956305, "event": "delete", "vm": 1208565}
+{"t": 1796919878.5496411, "event": "create", "vm": 1209158, "flavor": "A6000", "usd_per_hour": 0.5}
+{"t": 1796924710.0124736, "event": "delete", "vm": 1209158}
+{"t": 1796924876.8427253, "event": "delete", "vm": 1209158, "note": "gone: stopped by the provider or by hand"}
+{"t": 1796956342.195921, "event": "create", "vm": 1209871, "flavor": "L40-spot", "usd_per_hour": 0.8}
+{"t": 1796956379.6961417, "event": "create", "vm": 1209872, "flavor": "A6000-spot", "usd_per_hour": 0.4}
+{"t": 1796956444.4305298, "event": "delete", "vm": 1209871}
+{"t": 1796965583.1679502, "event": "delete", "vm": 1209872}
+{"t": 1796966328.2675574, "event": "create", "vm": 1210075, "flavor": "A6000-spot", "usd_per_hour": 0.4}
+{"t": 1796974470.0564723, "event": "delete", "vm": 1210075}

@@ -1,0 +1,107 @@
+%% md
+# Part A. Ground work
+
+Part A sets up what the rest stands on: the machine and the money, the one client every model call goes
+through, and the rules we agreed to before the first test question ran. By its end you will know what we
+predicted, how the predictions were sealed, and why the benchmark's questions never appear in this notebook.
+
+## 0 · Setup: one laptop, one rented GPU, and three budgets
+
+**Theory.** The work in this notebook runs in three places. The **laptop** reads the data, builds the training
+set, does the statistics and runs this notebook. **One RTX A6000**, a 48 GB card rented by the hour, does the
+work nothing else can do: it serves Qwen3.5-4B, trains it, and serves the result. Two **model APIs** grade
+answers and play the teacher in Part I. Each place has its own budget, and each budget is a hard stop in code,
+checked before the money is spent. Every paid answer is cached, and the GPU's results are saved to files, so
+running this notebook again costs nothing.
+
+%% code
+from __future__ import annotations  # lets later cells show the package's code exactly as written
+
+# ---- run settings ----
+SEED = 0                 # bootstrap resampling and every other random choice in this notebook
+QUESTION_SEED = 20261209 # the order of the benchmark questions, fixed before any of them ran
+SPEND_OK = False         # False: every model answer must come from the cache, so a re-run costs nothing
+
+import time
+
+NB_T0 = time.time()  # when this run started: the closing counts only this run's model calls
+print(f"  seed {SEED}, question order {QUESTION_SEED}, paid model calls {'allowed' if SPEND_OK else 'switched off'}")
+
+%% code
+# ---- paths, versions and the machine, measured rather than assumed ----
+import hashlib
+import importlib.metadata as md
+import json
+import math
+import os
+import platform
+import random
+import re
+import sys
+import textwrap
+from pathlib import Path
+
+ROOT = Path.cwd().parent
+sys.path.insert(0, str(ROOT))
+os.environ.setdefault("MPLCONFIGDIR", str(ROOT / ".cache" / "matplotlib"))
+os.environ["HF_HOME"] = str(ROOT / ".hf-home")
+os.environ["HF_HUB_OFFLINE"] = "1"  # the student's tokenizer and every dataset are already on disk
+
+import warnings
+
+import numpy as np
+import pandas as pd
+
+warnings.filterwarnings("ignore", message="IProgress not found")  # progress bars and library notices are not
+from transformers.utils import logging as hf_logging              # results, so they stay out of the outputs
+
+hf_logging.set_verbosity_error()
+np.random.seed(SEED)
+print(f"  {'python':<16}{platform.python_version()}")
+for pkg in ("torch", "transformers", "gpt-oss", "bm25s", "scikit-learn", "pyarrow", "pandas", "anthropic", "matplotlib"):
+    print(f"  {pkg:<16}{md.version(pkg)}")
+print(f"  {'machine':<16}{platform.platform()}")
+print(f"  {'project':<16}{ROOT.name}/")
+
+%% code
+# ---- the three budgets, and what has been spent so far, read from the ledgers ----
+from qrkit import clients, config, gpu
+
+assert config.QUESTION_SEED == QUESTION_SEED and config.SEED == SEED, "the package and this notebook must agree"
+clients.set_cache_only(not SPEND_OK)  # a request missing from the cache now stops instead of spending
+store = clients.Store()
+RUNS = config.RUNS
+print(f"  {'budget':<42}{'spent':>10}{'cap':>10}  unit")
+print("  " + "-" * 72)
+print(f"  {'rented RTX A6000':<42}{gpu.running_hours():>10.2f}{config.VM_HARD_STOP_HOURS:>10.2f}  running hours")
+print(f"  {'the same hours at their price':<42}{gpu.spent():>10.2f}{'':>10}  US dollars")
+print(f"  {'Qwen models on the API':<42}{store.spent('qwen'):>10.1f}{config.QWEN_CAP:>10.1f}  credits, billed per request")
+print(f"  {'Claude (the second judge)':<42}{store.spent('claude'):>10.3f}{config.CLAUDE_CAP:>10.2f}  US dollars")
+
+%% code
+# ---- plotting helpers, and the map of the course ----
+import matplotlib.pyplot as plt
+
+from qrkit import figures as F
+from qrkit.figures import draw_flow, finish
+
+F.FIG_DIR = ROOT / "notebook" / "figures"
+course = {
+    "paper": (1.15, 3.55, "B. the paper,\nread closely", "data"),
+    "traj": (3.65, 3.55, "C. the teacher's\ntrajectories", "data"),
+    "student": (6.15, 3.55, "D. the student,\nQwen3.5-4B", "student"),
+    "env": (8.65, 3.55, "E. a closed web:\nsearch, open, find", "code"),
+    "data": (8.65, 2.05, "F. 800 trajectories\nit can learn from", "code"),
+    "train": (6.15, 2.05, "G. training on\none A6000", "student"),
+    "result": (3.65, 2.05, "H. base against\ntrained, paired", "output"),
+    "teacher": (1.15, 2.05, "I. a Qwen teacher\nin the same loop", "llm"),
+    "harness": (1.15, 0.8, "J. a second harness,\nfresh questions", "output"),
+    "claims": (3.65, 0.8, "K. what is claimed,\nand what is not", "guard"),
+}
+edges = [("paper", "traj", None), ("traj", "student", None), ("student", "env", None), ("env", "data", None),
+         ("data", "train", None), ("train", "result", None), ("result", "teacher", None), ("teacher", "harness", None),
+         ("harness", "claims", None),
+         ("traj", "data", None, "dashed"), ("env", "result", None, "dashed"), ("result", "harness", None, "dashed")]
+draw_flow(course, edges, "00_course_map", "The course follows the recipe from the teacher's data to sealed tests",
+          sub="solid arrows are the order of the parts; dashed arrows show where earlier parts come back",
+          size=(9.9, 4.0))

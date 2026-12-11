@@ -1,0 +1,81 @@
+%% md
+## 5 · Three browser tools
+
+**Theory.** Most search agents get one tool: a query goes in, a few text snippets come out. The teacher here
+browses instead, with three tools that move from far to near.
+
+- **`search`** returns a page of results. Each result has a link id, a title, a domain and a short snippet.
+- **`open`** fetches a result by its link id, or any page by its address, and shows a window of numbered lines.
+  Called again with a line number, it scrolls.
+- **`find`** looks for an exact string in the open page and shows each place it occurs.
+
+Every page the browser shows gets a **cursor**, a number in square brackets, so a later call can point back to
+it. Line numbers let the model cite `【cursor†L12】` in its answer. We follow one real trajectory through the
+rest of the notebook: the first in our training order that used all three tools in at most 12 calls. Its
+question is short, "Find the Japanese word for spirits associated with Shintoism."
+
+%% code
+# ---- the running example: picked by a rule, read from the release ----
+selection = json.loads((RUNS / "data" / "selection.json").read_text(encoding="utf-8"))
+by_key = stats_df.set_index(["qid", "seed"])
+
+
+def uses_all_three(key) -> bool:
+    r = by_key.loc[tuple(key)]
+    return min(r.search, r.open, r.find) >= 1 and r.calls <= 12
+
+
+ex_key = tuple(next(k for k in selection["train_order"] if uses_all_three(k)))
+example = released.read_row(*ex_key)
+print(f"  question {example['qid']}, seed {example['seed']}, place {selection['train_order'].index(list(ex_key)) + 1} in the "
+      f"training order")
+print(f"  asks      {example['question']}")
+print(f"  gold      {example['answer']}")
+r = by_key.loc[ex_key]
+print(f"  calls     {r.search} search, {r['open']} open, {r.find} find, in {r.messages} messages")
+
+%% code
+# ---- one real result of each tool, shortened ----
+def show_page(text: str, lines: int) -> None:
+    body = text.split("\n")
+    for line in body[:lines]:
+        print("    " + line[:112])
+    if len(body) > lines:
+        print(f"    ({len(body) - lines} more lines)")
+
+
+msgs = example["messages"]
+for kind, lines in (("search", 12), ("open", 10), ("find", 12)):
+    i = next(k for k, m in enumerate(msgs) if m["recipient"] == f"browser.{kind}")
+    print(f"  the call  {kind} {' '.join(released.text_of(msgs[i]).split())}")
+    print("  the page")
+    show_page(released.text_of(msgs[i + 1]), lines)
+    print()
+
+%% code
+# ---- the parts of a search page, marked on the real one ----
+import matplotlib.patches as mpatches
+
+page = released.text_of(msgs[next(k for k, m in enumerate(msgs) if m["recipient"] == "browser.search") + 1]).split("\n")[:13]
+first = next(i for i, line in enumerate(page) if "【0†" in line)
+notes = [(0, 0, "cursor, query and page address", F.C2), (1, 1, "the window: which lines are shown", F.C4),
+         (first, first, "a result: link id, title and domain", F.C1), (first + 1, first + 2, "its snippet, cut at 180 characters", F.C3)]
+fig, ax = plt.subplots(figsize=(10.4, 3.5))
+ax.set_xlim(0, 104)
+ax.set_ylim(-len(page) + 0.4, 0.6)
+ax.axis("off")
+for top, bottom, what, color in notes:
+    ax.add_patch(mpatches.Rectangle((-0.6, -bottom - 0.46), 72, bottom - top + 0.92, fc=color, ec="none", alpha=0.16))
+    ax.text(73.5, -(top + bottom) / 2, what, fontsize=8.6, va="center", color=F.INK2)
+for i, line in enumerate(page):
+    ax.text(0, -i, line[:84], family=F.MONO, fontsize=7.6, va="center", color=F.INK)
+finish(fig, "05_page", "A search page gives the model ids to open, not pages to read",
+       sub="the first lines of the first search in the running example, exactly as the teacher saw them")
+
+%% md
+**A snippet only advertises its page.** Each result gets at most 180 characters, cut mid-word, and
+it need not say whether the page behind it holds the answer. The model has to judge which link is worth
+opening, and that judgement is what we hope a small model can learn from a large one.
+
+There is a detail worth noticing in the first call. The teacher passed `source: "news"`, a setting this
+browser ignores. Models invent arguments, and an environment has to survive them.

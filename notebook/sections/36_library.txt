@@ -1,0 +1,92 @@
+%% md
+# Part I. The other half of the recipe
+
+So far the lessons came ready made. Part I goes back to the beginning of the recipe and writes some, with a Qwen model as
+the teacher, on a laptop. It is a demonstration and nothing more: 20 questions, a small library, and no
+training on the result. What it shows is that the whole loop is within reach, and what one lesson costs.
+
+## 35 · A library for a laptop
+
+**Theory.** The paper's teacher searched 15 million pages with an embedding model on four large GPUs. Ours gets the first two of
+the corpus's 98 files, 303,636 pages. The pages gathered for the questions sit at the very front of the first file,
+so they are all inside, hidden among random web pages.
+
+Without a GPU we search by words. **BM25** scores a page by the query words it contains. A rare word counts more than a common one. A
+second mention of the same word adds less than the first. And a long page gets less credit for a word than a short one,
+because long pages contain everything sooner or later.
+
+%% code
+# ---- BM25 in ten lines, on five small pages ----
+def bm25(query: str, pages: list[str], k1: float = 1.5, b: float = 0.75) -> list[float]:
+    """The score of every page for one query (Lucene's form of the formula)."""
+    docs = [_words(p) for p in pages]
+    mean_len = sum(map(len, docs)) / len(docs)
+    out = [0.0] * len(docs)
+    for w in set(_words(query)):
+        df = sum(w in d for d in docs)
+        rare = math.log(1 + (len(docs) - df + 0.5) / (df + 0.5))
+        for i, d in enumerate(docs):
+            tf = d.count(w)
+            out[i] += rare * tf / (tf + k1 * (1 - b + b * len(d) / mean_len))
+    return out
+
+
+shelf = ["kami are the spirits of shinto", "the shinto shrine and the visitors of the shrine and the gate of the shrine",
+         "spirits are distilled in scotland", "a history of japan", "kami kami kami kami kami kami"]
+ours_bm = bm25("kami spirits", shelf)
+import bm25s
+
+lib = bm25s.BM25(k1=1.5, b=0.75, method="lucene")
+lib.index([_words(p) for p in shelf], show_progress=False)
+d_, s_ = lib.retrieve([_words("kami spirits")], k=5, show_progress=False)
+theirs_bm = dict(zip(map(int, d_[0]), map(float, s_[0])))
+print(f"  {'page':<80}{'ours':>7}{'library':>9}")
+print("  " + "-" * 96)
+for i in sorted(range(5), key=lambda i: -ours_bm[i]):
+    print(f"  {shelf[i]:<80}{ours_bm[i]:>7.3f}{theirs_bm.get(i, 0):>9.3f}")
+assert all(abs(ours_bm[i] - theirs_bm.get(i, 0)) < 1e-3 for i in range(5))
+
+%% code
+# ---- does the library hold the answers? 400 training questions, searched with their own words ----
+from qrkit.browser.backend import Bm25Searcher
+
+mini = Bm25Searcher(teacher_web, RUNS.parent / ".cache" / "mini_bm25")
+pool_q = sorted(set(short_q.qid.astype(int)))
+sample_q = random.Random(config.SEED).sample(pool_q, 400)
+gold_by_q = dict(zip(stats_df.qid.astype(int), stats_df.gold))
+KS = (1, 3, 5, 10, 20)
+
+
+def first_hit(qid: int) -> int | None:
+    """The rank of the first page in the top 20 whose text holds the gold answer."""
+    want = " ".join(_words(answers.strip_boxed(gold_by_q[qid])))
+    for rank, (doc, _) in enumerate(mini.search(train_q[qid], 20), start=1):
+        if f" {want} " in " " + " ".join(_words(teacher_web.text(doc)[:200_000])) + " ":
+            return rank
+    return None
+
+
+ranks = {q: first_hit(q) for q in sample_q}
+recall = [np.mean([r is not None and r <= k for r in ranks.values()]) for k in KS]
+print(f"  {len(teacher_web):,} pages, {len(sample_q)} questions with short answers")
+for k, r in zip(KS, recall):
+    print(f"    a page with the answer in the top {k:>2}: {r:.0%}")
+fig, ax = plt.subplots(figsize=(6.8, 3.0))
+ax.plot(KS, [100 * r for r in recall], "o-", color=F.C1, lw=2.2, ms=7)
+for k, r in zip(KS, recall):
+    ax.text(k, 100 * r + 3.5, f"{100 * r:.0f}%", ha="center", fontsize=8.6, color=F.INK2)
+ax.set_xticks(KS)
+ax.set_ylim(0, 100)
+ax.set_xlabel("pages looked at, best first")
+ax.set_ylabel("questions (%)")
+finish(fig, "35_recall", f"For {recall[-1]:.0%} of the questions the answer is within the first 20 pages",
+       sub="the whole question typed into the keyword search, before any agent rewrites it")
+
+%% md
+**The top result holds the answer for 27% of the questions, and the first twenty results for 42%.** After the tenth page the line is almost
+flat. Looking further down the same list rarely helps, so a question that fails here needs other words. Finding them is the
+teacher's job. It turns one long question into a chain of short searches, and each page it reads suggests the next one.
+
+The count is strict. It looks for the gold answer word for word, so a page that writes a name or a date in another way counts as a miss.
+Our ten lines of BM25 give the library's scores to three decimals. From here on we use the library, which searches all 303,636 pages in a fraction
+of a second.

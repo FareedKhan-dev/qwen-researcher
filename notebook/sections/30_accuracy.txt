@@ -1,0 +1,169 @@
+%% md
+## 29 · Before and after
+
+**Theory.** Both models worked through the same questions, in the same order, with the same browser. That makes this a
+**paired** comparison, and it is much sharper than comparing two percentages. Most questions are answered alike by
+both models, right or wrong, and say nothing about the training. Only the questions where one is right and the other
+wrong can tell us something.
+
+If training changed nothing, each of those questions is a coin toss: either model could have been the one that got it. The
+**exact McNemar test** asks how often fair coins would fall at least this much in favour of the trained model.
+Beside it we print the difference in accuracy with a 95% interval, made by drawing the questions again ten thousand times.
+
+%% code
+# ---- the test, loaded: the same questions for three systems (ids, verdicts and counts only) ----
+EVAL = VM_RUN / "runs_eval"
+
+
+def read_jsonl(path) -> list[dict]:
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
+
+
+runs_ = {s: {r["query_id"]: r | {"end": agent.settled_end(r)} for r in read_jsonl(EVAL / f"{s}_test" / "results.jsonl")}
+         for s in ("base", "trained")}
+ids = sorted({x["query_id"] for x in read_jsonl(EVAL / "base_test" / "launched.jsonl")}, key=int)
+N = len(ids)
+graded_rows = json.loads((RUNS / "judge" / "test.json").read_text(encoding="utf-8"))["rows"]
+verdict_of = {(r["system"], r["query_id"]): r for r in graded_rows}
+
+
+def is_right(system: str, q: str, who: str = "qwen") -> int:
+    """1 if the judge called this system's answer correct; the other judge decides where one gave no verdict."""
+    r = verdict_of[system, q]
+    v = r[who] if r[who] is not None else r["haiku" if who == "qwen" else "qwen"]
+    return int(bool(v))
+
+
+SYSTEM = {"base": "Qwen3.5-4B, as it comes", "trained": "Qwen3.5-4B, trained", "reference": "OpenResearcher-30B"}
+right = {s: [is_right(s, q) for q in ids] for s in SYSTEM}
+assert set(runs_["base"]) == set(runs_["trained"]) == set(ids)
+print(f"  {N} test questions, the same for all three\n")
+print(f"  {'':<28}{'correct':>9}{'accuracy':>10}   95% interval")
+print("  " + "-" * 66)
+for s, name in SYSTEM.items():
+    k = sum(right[s])
+    lo, hi = stats.wilson(k, N)
+    print(f"  {name:<28}{k:>9}{k / N:>10.1%}   {lo:.1%} to {hi:.1%}")
+
+%% code @source qrkit.stats:mcnemar_exact,paired_bootstrap
+# ---- H1: the questions on which training made a difference ----
+t, b = right["trained"], right["base"]
+h1 = mcnemar_exact(t, b)
+gap = paired_bootstrap(t, b)
+both_right = sum(x and y for x, y in zip(t, b))
+print(f"  {'':<26}{'trained: right':>16}{'trained: wrong':>16}")
+print(f"  {'base: right':<26}{both_right:>16}{h1['b_only']:>16}")
+print(f"  {'base: wrong':<26}{h1['a_only']:>16}{N - both_right - h1['discordant']:>16}")
+print(f"\n  questions where they differ            {h1['discordant']} of {N}")
+print(f"  trained minus base                     {100 * gap['diff']:+.1f} points, 95% interval {100 * gap['low']:+.1f} "
+      f"to {100 * gap['high']:+.1f}")
+print(f"  chance of this or better with no effect {h1['p_one_sided']:.3f}  (two-sided {h1['p_two_sided']:.3f})")
+wide = [100 * stats.detectable_gain(N, d) for d in (0.2, 0.3)]
+share = h1["discordant"] / N
+print(f"\n  a true gain that this test finds 4 times in 5: {wide[0]:.1f} points if 20% of the questions differ, {wide[1]:.1f} if 30% do")
+print(f"  here {share:.0%} differ, and then it finds even a clean sweep only {stats.mcnemar_power(N, share, share):.0%} of the time")
+need = next(v for k, v in TARGETS.items() if k.startswith("H1"))
+h1_met = h1["p_one_sided"] < need
+print(f"\n  H1, trained above base with p below {need}: {'MET' if h1_met else 'NOT MET'}")
+
+%% code
+# ---- the two ways to look at it: accuracy with intervals, and every question as a square ----
+fig, axes = plt.subplots(1, 2, figsize=(10.8, 3.3), gridspec_kw={"width_ratios": [1, 1.25]})
+ax = axes[0]
+COL = {"base": F.C1, "trained": F.C2, "reference": F.MUTED}
+for y, (s, name) in zip((2, 1, 0), SYSTEM.items()):
+    k = sum(right[s])
+    lo, hi = stats.wilson(k, N)
+    ax.plot([100 * lo, 100 * hi], [y, y], color=COL[s], lw=3, solid_capstyle="round", alpha=0.45)
+    ax.plot(100 * k / N, y, "o", color=COL[s], ms=10)
+    ax.text(100 * k / N, y + 0.2, f"{100 * k / N:.0f}%", ha="center", fontsize=9, color=F.INK2)
+    ax.text(-2, y, name, ha="right", va="center", fontsize=8.8, color=F.INK2)
+ax.set_yticks([])
+ax.set_ylim(-0.6, 2.7)
+ax.set_xlim(0, 100)
+ax.set_xlabel(f"correct answers on the same {N} questions (%)")
+ax.grid(axis="y", visible=False)
+ax = axes[1]
+kinds4 = [("both right", lambda x, y: x and y, F.C3), ("only the trained model", lambda x, y: x and not y, F.C2),
+          ("only the base model", lambda x, y: y and not x, F.C1), ("neither", lambda x, y: not x and not y, F.GRID)]
+cells = [c for name, f, c in kinds4 for x, y in zip(t, b) if f(x, y)]
+cols = 12
+for i, c in enumerate(cells):
+    ax.add_patch(plt.Rectangle((i % cols, -(i // cols)), 0.9, 0.9, color=c))
+rows_n = (len(cells) - 1) // cols + 1
+ax.set_xlim(-0.1, cols + 7.2)
+ax.set_ylim(min(-rows_n + 0.9, -2.8), 1.0)
+ax.set_aspect("equal")
+ax.axis("off")
+for j, (name, f, c) in enumerate(kinds4):
+    ax.add_patch(plt.Rectangle((cols + 0.6, 0.25 - 0.95 * j), 0.6, 0.6, color=c))
+    ax.text(cols + 1.5, 0.55 - 0.95 * j, f"{name}: {sum(bool(f(x, y)) for x, y in zip(t, b))}", va="center", fontsize=8.6, color=F.INK2)
+finish(fig, "29_accuracy", f"The trained model answers {sum(t)} of {N} questions correctly, the base model {sum(b)}",
+       sub="left: accuracy with its 95% interval; right: one square per question, sorted by which of the two models got it right")
+
+%% md
+**H1 is not met.** The trained model is right on 8 of the 34 questions and the base model on 7. They differ on five questions, three won and two lost, and fair coins do at least that well half
+of the time. The interval runs from 9 points worse to 15 points better. So the test shows no gain, and it cannot rule one out. With only five questions that differ, nothing short of
+five wins out of five would have passed.
+
+The paper's 30B model is right on 20 of the same questions. That comparison is rough, because its run had wider limits: 8,192 tokens per turn, where we allow 4,096, and none on the tokens of a whole question,
+where ours is 32,768. Those two limits ended 8 of the base model's questions and 7 of the trained model's (section 30).
+
+How they fail says more than how often. The base model answered 8 questions, and 7 of its answers are right. The trained model answered 9, and 8 are right. Wrong answers are rare. All other
+questions ran into a limit on turns, tokens or space before an answer came, and our sealed rule counts them as wrong.
+
+That leaves a doubt. A model may have found the answer and missed the moment to say it. So our seventh note, hashed while the trained test was running and before anyone had read an
+answer, gives each of these questions one more turn. The conversation goes on from its stored tokens, and we begin the turn for the model: "I have no calls left, so I answer now with what
+I have read." It writes the rest. Both models get the same words, and the judges graded these answers in the same shuffled list as all the others.
+
+%% code
+# ---- a last answer for every question a model left open (the seventh note) ----
+LAST = {s: {r["query_id"]: r for r in read_jsonl(EVAL / f"{s}_forced" / "results.jsonl")} for s in ("base", "trained")}
+open_ = {s: [q for q in ids if runs_[s][q]["end"] != "answered"] for s in LAST}
+assert all(set(LAST[s]) == set(open_[s]) for s in LAST)
+
+
+def right_in_the_end(s: str, q: str) -> int:
+    """The test's answer if there was one, otherwise the last answer."""
+    return is_right(f"{s}_last" if q in LAST[s] else s, q)
+
+
+end_right = {s: [right_in_the_end(s, q) for q in ids] for s in LAST}
+print(f"  {'':<38}{'base':>8}{'trained':>10}")
+print("  " + "-" * 56)
+rows_29 = [("answered in the test", {s: N - len(open_[s]) for s in LAST}),
+           ("  of these right", {s: sum(right[s]) for s in LAST}),
+           ("left open in the test", {s: len(open_[s]) for s in LAST}),
+           ("  right with a last answer", {s: sum(is_right(f"{s}_last", q) for q in open_[s]) for s in LAST}),
+           (f"right in the end, of {N}", {s: sum(end_right[s]) for s in LAST})]
+for what, d in rows_29:
+    print(f"  {what:<38}{d['base']:>8}{d['trained']:>10}")
+last_m, last_gap = mcnemar_exact(end_right["trained"], end_right["base"]), paired_bootstrap(end_right["trained"], end_right["base"])
+print(f"\n  only the trained model is right on {last_m['a_only']} questions, only the base model on {last_m['b_only']}")
+print(f"  trained minus base {100 * last_gap['diff']:+.1f} points, 95% interval {100 * last_gap['low']:+.1f} "
+      f"to {100 * last_gap['high']:+.1f}, two-sided p {last_m['p_two_sided']:.3f}")
+print(f"  OpenResearcher-30B on the same questions: {sum(right['reference'])} of {N}")
+fig, ax = plt.subplots(figsize=(8.8, 2.6))
+for y, s in ((1, "base"), (0, "trained")):
+    a_, b_ = sum(right[s]), sum(end_right[s]) - sum(right[s])
+    for left, w, c in ((0, a_, F.C3), (a_, b_, "#8fd9bd"), (a_ + b_, N - a_ - b_, "#e6e5e1")):
+        if w:
+            ax.barh(y, w, left=left, color=c, height=0.56, edgecolor=F.SURF)
+            ax.text(left + w / 2, y, str(w), ha="center", va="center", fontsize=9, weight="bold", color="white" if c == F.C3 else F.INK2)
+ax.set_yticks([1, 0], ["base", "trained"])
+ax.set_xlim(0, N)
+ax.set_ylim(-0.45, 2.05)
+ax.set_xlabel(f"the {N} questions")
+ax.grid(False)
+ax.legend([plt.Rectangle((0, 0), 1, 1, color=c) for c in (F.C3, "#8fd9bd", "#e6e5e1")],
+          ["right in the test", "right with a last answer", "wrong"], ncols=3, fontsize=8.4, loc="upper left",
+          bbox_to_anchor=(-0.005, 1.04))
+finish(fig, "29_last", f"Asked for a last answer, the base model ends with {sum(end_right['base'])} right and the trained model "
+                       f"with {sum(end_right['trained'])}",
+       sub="the answers of the test, and one more turn for every question that had run out of turns, tokens or space")
+
+%% md
+**The missing answers hide two right ones, both of the base model.** Asked to finish, it gets 2 of its 26 open questions right, and the trained model none of its 25. With these counted, the base model ends with 9 right answers
+and the trained model with 8. So the student did not lose its questions by stopping too late. On 23 of the 25 it had never opened a page that holds the answer.
+
+Two things are left to explain: what the trained model said on those 25 questions in place of "I do not know", and why the page with the answer stayed closed. Section 31 takes the first and section 32 the second.

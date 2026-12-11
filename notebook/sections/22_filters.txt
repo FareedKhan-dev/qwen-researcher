@@ -1,0 +1,138 @@
+%% md
+## 21 · Nine filters, and what each one is for
+
+**Theory.** Every row we keep is a lesson, so each filter asks the same question: what would this row teach? A
+garbled call teaches the student to invent pages. A question about a missing file teaches it to answer without
+evidence. A trajectory longer than our training limit would have to be cut, and a cut trajectory teaches it to
+stop before the answer.
+
+Two filters need a word. The paper also trained on wrong trajectories and lost nothing, but it had about 55,000
+rows. With a few hundred we keep the correct ones. And we add a filter the paper does not have: the gold answer
+has to appear in a page the teacher read. Otherwise the teacher may have known the answer already, and the lesson
+would be to guess.
+
+%% code @source qrkit.filters:FILTERS,apply_filters
+# ---- the funnel, run on all 12,204 rows ----
+import math
+
+
+def plain(r: dict) -> dict:
+    """pandas stores a missing value as NaN; the filters expect None."""
+    return {k: None if isinstance(v, float) and math.isnan(v) else v for k, v in r.items()}
+
+
+eligible, funnel = apply_filters([plain(r) for r in features.to_dict("records")])
+print(f"  {'after the filter':<76}{'rows':>8}{'questions':>11}{'rows lost':>11}")
+print("  " + "-" * 106)
+for a, b in zip([None, *funnel], funnel):
+    print(f"  {b['step']:<76}{b['rows']:>8,}{b['questions']:>11,}{'' if a is None else format(a['rows'] - b['rows'], '>11,')}")
+assert funnel == json.loads((RUNS / "data" / "funnel.json").read_text(encoding="utf-8"))
+
+%% code
+# ---- the funnel as a picture ----
+labels = ["released", "converts cleanly", "has an answer line", "no attached file", "short gold answer", "correct by the rule",
+          "few tool errors", "fits in 32,768 tokens", "answer was on a page", "no test answer inside"]
+fig, ax = plt.subplots(figsize=(9.8, 4.0))
+ys = np.arange(len(funnel))[::-1]
+ax.barh(ys + 0.2, [f["rows"] for f in funnel], height=0.38, color=F.C1, label="trajectories")
+ax.barh(ys - 0.2, [f["questions"] for f in funnel], height=0.38, color=F.C3, label="questions")
+for y, f in zip(ys, funnel):
+    ax.text(f["rows"] + 90, y + 0.2, f"{f['rows']:,}", va="center", fontsize=8.2, color=F.INK2)
+    ax.text(f["questions"] + 90, y - 0.2, f"{f['questions']:,}", va="center", fontsize=8.2, color=F.INK2)
+ax.set_yticks(ys, labels)
+ax.set_xlim(0, funnel[0]["rows"] * 1.08)
+ax.set_xticks([])
+ax.grid(False)
+ax.legend(loc="lower right", fontsize=8.6)
+finish(fig, "21_funnel", f"Of {funnel[0]['rows']:,} trajectories, {funnel[-1]['rows']:,} are lessons we want, "
+                         f"on {funnel[-1]['questions']:,} questions",
+       sub="what is left after each filter, applied in this order from top to bottom")
+
+%% md
+**Two filters do most of the cutting, and both are about checking.** 4,023 rows go because their gold answer is a
+sentence or a list, and 3,401 more because the rule cannot confirm the teacher's answer. The rest is smaller. 1,624 rows
+could not be converted, and each of the other filters removes between 45 and 645 rows we do not want to teach.
+
+Are those 3,401 rows really wrong? To find out, we gave a sample to a judge, and two numbers describe the result.
+**Precision** is how often the rule is right when it says yes. **Recall** is the share of all correct rows that it
+finds. Recall needs one extra step. We graded the same number of rows on both sides, but the pool holds more
+refused rows than accepted ones, so each side's rate is scaled back to its real size.
+
+%% code
+# ---- the rule against a judge: 100 rows it accepted and 100 it refused, graded by Qwen3.8-27B ----
+graded = [r for r in audit["rows"] if r["judge"] is not None]
+cell = {(rule, ok): sum(r["rule"] == rule and r["judge"] == ok for r in graded) for rule in (True, False) for ok in (True, False)}
+print(f"  {'':<24}{'judge: correct':>16}{'judge: wrong':>14}")
+print("  " + "-" * 54)
+for rule, name in ((True, "rule accepted"), (False, "rule refused")):
+    print(f"  {name:<24}{cell[rule, True]:>16}{cell[rule, False]:>14}")
+precision = cell[True, True] / (cell[True, True] + cell[True, False])
+missed = cell[False, True] / (cell[False, True] + cell[False, False])
+n_yes, n_no = audit["summary"]["pool_rule_yes"], audit["summary"]["pool_rule_no"]
+right_kept, right_lost = precision * n_yes, missed * n_no
+recall = right_kept / (right_kept + right_lost)
+print(f"\n  precision: of the rows it accepts, {precision:.0%} are correct")
+print(f"  in the whole pool the rule accepts {n_yes:,} rows and refuses {n_no:,}")
+print(f"  so it keeps about {right_kept:,.0f} correct rows and loses about {right_lost:,.0f}: recall {recall:.0%}")
+
+%% code
+# ---- what the rule refuses and the judge accepts ----
+answer_of = {(int(q), int(s)): (g, e) for q, s, g, e in zip(stats_df.qid, stats_df.seed, stats_df.gold, stats_df.exact_answer)}
+lost = [(r["qid"], r["seed"]) for r in graded if not r["rule"] and r["judge"]]
+print(f"  {'gold answer':<40}the teacher's exact answer")
+print("  " + "-" * 104)
+for key in lost[:12]:
+    g, e = answer_of[key]
+    print(f"  {' '.join(g.split())[:38]:<40}{' '.join(str(e).split())[:62]}")
+pool = [r for r in map(plain, features.to_dict("records")) if all(test(r) for _, test in FILTERS[:4]) and not r["correct"]]
+hyphen = sum(rule_match(r["exact_answer"].replace("\u2011", "-"), answer_of[r["qid"], r["seed"]][0]) for r in pool)
+print(f"\n  refused only because the teacher typed a hyphen that never breaks a line: {hyphen} of {len(pool):,}")
+
+%% md
+**The rule is strict in the right place.** A row it accepts is almost always correct, and that is what training
+needs. The price is one correct row in three. Most of these twelve are differences a person would wave through: the
+same list in another order, a fraction instead of a decimal, a date without the hour.
+
+One kind is plain bad luck. The teacher likes a special hyphen that never breaks a line, our normalizer does not know
+it, and "Ross‑shire" fails against "Ross-shire". That one character costs 47 rows. We found it after the training
+order was sealed, so it stays as it is.
+
+The last question about these rows is when the answer came on screen.
+
+%% code
+# ---- when the answer first came on screen, in the trajectories that pass every filter ----
+seen = np.array([r["answer_seen_at"] for r in eligible], dtype=float)
+calls_n = np.array([r["calls"] for r in eligible], dtype=float)
+never = sum(r["answer_seen_at"] is None for r in (plain(x) for x in features.to_dict("records"))
+            if r["converted"] and isinstance(r["exact_answer"], str) and not r["attached_file"] and r["gold_chars"] <= 60
+            and r["correct"] and r["tool_errors"] <= 5 and r["tokens"] is not None and r["tokens"] <= config.MAX_TRAIN_TOKENS)
+print(f"  trajectories in the final pool                      {len(seen):>6,}")
+print(f"  the answer was on the first results screen          {int((seen == 1).sum()):>6,}  {(seen == 1).mean():.0%}")
+print(f"  calls in a trajectory, median                       {np.median(calls_n):>6.0f}")
+print(f"  calls made after the answer was first on screen     {np.median(calls_n - seen):>6.0f}  (median)")
+print(f"  correct, but the answer was never on a page         {never:>6,}  removed by the eighth filter")
+fig, axes = plt.subplots(1, 2, figsize=(10.2, 3.1), gridspec_kw={"width_ratios": [1.25, 1]})
+axes[0].hist(seen[seen <= 30], bins=np.arange(0.5, 31.5), color=F.C1, rwidth=0.86)
+axes[0].set_xlabel("the page that first held the answer (1 = the first results screen)")
+axes[0].set_ylabel("trajectories")
+axes[0].set_title("when the answer came on screen", loc="left", fontsize=8.8, color=F.INK2)
+after = calls_n - seen
+axes[1].hist(np.minimum(after, 30), bins=np.arange(-0.5, 31.5), color=F.C3, rwidth=0.86)
+axes[1].set_xlabel("calls after that (30 = 30 or more)")
+axes[1].set_title("how long the teacher kept checking", loc="left", fontsize=8.8, color=F.INK2)
+finish(fig, "21_seen", f"In {(seen == 1).mean():.0%} of these trajectories the first screen already shows the answer, and the teacher "
+                       f"goes on checking",
+       sub="the trajectories that pass every filter; the answer is found by its normalized words in the text of a result")
+
+%% md
+**Most of these trajectories are easy ones.** In 55% of them the first screen of results already holds the answer, and the
+median trajectory makes nine more calls after the answer first came up. A short answer can turn up on a screen by chance, so the true share is a little lower. This follows from our own filters. A trajectory that is short
+and correct is usually a question the teacher found easy.
+
+So our student will see a lot of checking and stopping, and less of what to do when ten searches in a row find
+nothing. BrowseComp-Plus is full of questions of that second kind. We come back to this when we read the results
+in Part H.
+
+The eighth filter removed 148 trajectories with a correct answer that was never on a page in those words. Some of
+them are the teacher's own arithmetic, and some are its memory. Neither is something we can teach by
+example.

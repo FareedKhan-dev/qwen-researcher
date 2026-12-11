@@ -1,0 +1,46 @@
+%% md
+## 13 · What a long conversation costs in memory
+
+**Theory.** While a model generates, it keeps the keys and values of every token it has read, so that it does
+not read them again. This is the **KV cache**. In a deep research session it becomes the main cost, because
+the context grows with every page and several questions run at the same time.
+
+For Qwen3.5-4B the arithmetic is short. Only the 8 attention layers store anything per token: 4 key-value heads
+of 256 numbers, for a key and a value, at 2 bytes each. That is 8 × 2 × 4 × 256 × 2 = 32,768 bytes per token.
+The 24 DeltaNet layers store a fixed state instead: 32 heads of 128 × 128 numbers at 4 bytes each, the same
+for a short conversation and a long one.
+
+%% code @source qrkit.student:kv_bytes_per_token,state_bytes,sequence_bytes
+# ---- one conversation in memory, and how many fit beside each other ----
+serve_log = next(p for p in (RUNS / "vm" / "phase_c", RUNS / "vm" / "live") if (p / "logs" / "serve_base.log").exists())
+serve_log = (serve_log / "logs" / "serve_base.log").read_text(encoding="utf-8", errors="replace")
+pool = int(re.findall(r"KV cache size: ([\d,]+) tokens", serve_log)[-1].replace(",", ""))
+print(f"  per token, 8 attention layers      : {kv_bytes_per_token(cfg):>10,} bytes")
+print(f"  per token, if all 32 were attention: {kv_bytes_per_token(cfg, layers=32):>10,} bytes")
+print(f"  fixed state of one conversation    : {state_bytes(cfg) / 2 ** 20:>10.1f} MiB")
+print(f"\n  {'tokens in context':>18}{'Qwen3.5-4B':>13}{'all attention':>16}{'conversations in our pool':>28}")
+print("  " + "-" * 75)
+for t in (4_000, 16_000, 32_768, 65_536, 131_072):
+    print(f"  {t:>18,}{sequence_bytes(cfg, t) / 2 ** 30:>9.2f} GiB{sequence_bytes(cfg, t, hybrid=False) / 2 ** 30:>12.2f} "
+          f"GiB{pool / t:>28.1f}")
+print(f"\n  the server reported a pool of {pool:,} tokens, beside the weights and an 8B search model on the same card")
+ctx = np.linspace(0, 131_072, 100)
+fig, ax = plt.subplots(figsize=(8.0, 3.2))
+for hybrid, color, name in ((False, F.C2, "the same model with attention in every layer"),
+                            (True, F.C7, "Qwen3.5-4B, 8 layers of attention")):
+    y = np.array([sequence_bytes(cfg, int(t), hybrid=hybrid) for t in ctx]) / 2 ** 30
+    ax.plot(ctx / 1000, y, color=color, lw=2.2)
+    ax.text(74 if hybrid else 64, 0.55 if hybrid else y[50] + 1.5, name, fontsize=8.6, color=F.INK2, ha="left" if hybrid else "right")
+ax.set_xlabel("tokens in one conversation (thousands)")
+ax.set_ylabel("cache (GiB)")
+ax.set_xlim(0, 133)
+ax.set_ylim(0, 17.5)
+x4 = kv_bytes_per_token(cfg, layers=32) / kv_bytes_per_token(cfg)
+finish(fig, "13_memory", f"Three fixed-size layers in four make a long conversation {x4:.0f} times smaller",
+       sub="cache held by one conversation as its context grows, computed from the config file")
+
+%% md
+**One full-length conversation takes 4 GiB, and the pool holds about five of them.** That single number shaped
+the evaluation. Questions start short and grow, so more than five can run at once, but not many more. When we
+let ten run on the first evening, their contexts filled the pool to 91% and were still growing, and the server
+slowed to half its speed. Section 19 tells how the memory overflowed all the same, and what we did about it.

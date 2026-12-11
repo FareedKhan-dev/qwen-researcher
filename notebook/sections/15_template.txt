@@ -1,0 +1,74 @@
+%% md
+## 14 · What a conversation looks like to the model
+
+**Theory.** A chat model never sees messages. It sees one long row of tokens, and a **chat template** decides
+how messages become that row. Qwen3.5's template has three habits that matter here.
+
+- **Thinking has its own brackets.** An assistant turn starts with `<think>`, and everything up to `</think>` is
+  reasoning. After the user's question, the reasoning of every earlier turn stays in the conversation, so the
+  model can reread its own plan 40 pages later.
+- **A call is XML.** `<tool_call>`, then the function's name, then one `<parameter>` block per argument.
+- **A tool's answer is a user turn.** The result comes back inside `<tool_response>`, as if the user had pasted it.
+
+The markers are single tokens with fixed ids, which is what lets the server stop a reply at exactly the right
+place. We write a small conversation of our own and look at it as the model would.
+
+%% code @source qrkit.template:render
+# ---- one small conversation, rendered by the model's own template ----
+from qrkit import template
+from qrkit.template import tokenizer
+
+tiny = [{"role": "system", "content": "You are a deep research agent."},
+        {"role": "user", "content": "Question: How tall is the tower in Pisa?"},
+        {"role": "assistant", "reasoning_content": "I should check a page.", "content": "",
+         "tool_calls": [{"type": "function", "function": {"name": "browser.search", "arguments": {"query": "tower of Pisa height"}}}]},
+        {"role": "tool", "name": "browser.search", "content": "[0] a page with the height"},
+        {"role": "assistant", "reasoning_content": "The page gives the height.", "content": "Exact Answer: about 56 metres"}]
+text = render(tiny)
+start = text.index("<|im_start|>user")
+print(f"  the system turn, with the three tools described in JSON, takes {len(tokenizer().encode(text[:start])):,} tokens")
+print("  the rest:\n")
+for line in text[start:].rstrip("\n").split("\n"):
+    print("    " + line)
+
+%% code
+# ---- the same conversation as tokens, coloured by who wrote them ----
+built = template.build_sequence(tiny)
+tok = tokenizer()
+ids, mask = built["ids"], built["mask"]
+first = len(tok.encode(text[:start]))
+fig, ax = plt.subplots(figsize=(10.6, 3.1))
+x, y, width = 0.0, 0.0, 150.0
+special = {template.IM_START, template.IM_END, template.THINK, template.THINK_END, template.TOOL_CALL, template.TOOL_CALL_END}
+for t, m in zip(ids[first:], mask[first:]):
+    piece = tok.decode([t]).replace("\n", "\\n")
+    w = 1.02 * len(piece) + 1.5
+    if x + w > width:
+        x, y = 0.0, y - 1.0
+    color = F.C5 if m else F.GRID
+    ax.add_patch(plt.Rectangle((x, y), w - 0.4, 0.8, color=color, lw=0))
+    ax.text(x + (w - 0.4) / 2, y + 0.4, piece, ha="center", va="center", fontsize=6.6, family=F.MONO,
+            color="white" if m else F.INK2, weight="bold" if t in special else "normal")
+    x += w
+ax.set_xlim(0, width)
+ax.set_ylim(y - 0.15, 0.95)
+ax.axis("off")
+n_model = sum(mask[first:])
+finish(fig, "14_tokens", f"The model writes {n_model} of these {len(ids) - first} tokens, and reads the rest",
+       sub="the conversation after its system turn, one box per token; pink tokens are the model's own words, grey ones are put there by "
+           "us, and bold marks the template's special tokens")
+markers = {"<|im_start|>": template.IM_START, "<|im_end|>": template.IM_END, "<think>": template.THINK,
+           "</think>": template.THINK_END, "<tool_call>": template.TOOL_CALL, "</tool_call>": template.TOOL_CALL_END}
+print("  " + "   ".join(f"{k} {v}" for k, v in markers.items()))
+
+%% md
+**The boundary between pink and grey is the whole interface.** The model's turn ends at `</tool_call>` or at
+`<|im_end|>`. Everything grey after that, the end of the turn, the result, and the start of the next thought,
+is written by our code. During training the loss falls on the pink tokens only, and during the test the
+model generates the pink tokens only. The two must be cut at exactly the same places, and Part E builds one
+function that does both.
+
+**Part D, in short.** The student has 4.2 billion parameters, and three quarters of its layers remember in a
+fixed space. A conversation costs 32 KB of cache per token, a quarter of what full attention would need, so
+about five full-length conversations fit on our card next to the search model. To the model, research is one
+row of tokens in which its own words are a small part.

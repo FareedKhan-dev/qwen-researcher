@@ -1,0 +1,48 @@
+%% md
+## 34 · The sealed predictions, one by one
+
+%% code
+# ---- five predictions written before any test question ran, and what happened ----
+def ratio_interval(a: list[int], b: list[int], n: int = 10_000, seed: int = config.SEED) -> tuple[float, float]:
+    """95% interval of sum(a) / sum(b) over the same questions, by drawing the questions again."""
+    draw, vals = random.Random(seed), []
+    for _ in range(n):
+        idx = [draw.randrange(len(a)) for _ in a]
+        den = sum(b[i] for i in idx)
+        vals.append(sum(a[i] for i in idx) / den if den else math.inf)
+    vals.sort()
+    return vals[int(0.025 * n)], vals[int(0.975 * n) - 1]
+
+
+ratio = sum(right["trained"]) / max(1, sum(right["reference"]))
+r_lo, r_hi = ratio_interval(right["trained"], right["reference"])
+need4, need5 = (next(v for k, v in TARGETS.items() if k.startswith(h)) for h in ("H4", "H5"))
+agree4 = tables["qwen", "gpt41"]["agreement"]
+verdicts = [("H1", "answers more questions correctly",
+             f"{sum(right['base'])} to {sum(right['trained'])} of {N}, one-sided p {h1['p_one_sided']:.3f}", h1_met),
+            ("H2", "opens evidence on more questions",
+             f"{sum(opened['base'])} to {sum(opened['trained'])} of {N}, one-sided p {h2['p_one_sided']:.3f}", h2_met),
+            ("H3", "writes fewer tokens per question",
+             f"median {np.median(wrote['base']):,.0f} to {np.median(wrote['trained']):,.0f}, one-sided p {p3:.2g}", h3_met),
+            ("H4", "our judge agrees with the paper's judge", f"{agree4:.1%} of 300 answers", agree4 >= need4),
+            ("H5", "0.8 of the 30B model's accuracy, exploratory", f"{ratio:.2f}, interval {r_lo:.2f} to {r_hi:.2f}", ratio >= need5)]
+print(f"  {'':<5}{'prediction':<48}{'measured':<46}verdict")
+print("  " + "-" * 109)
+for h, what, got, ok in verdicts:
+    print(f"  {h:<5}{what:<48}{got:<46}{'MET' if ok else 'NOT MET'}")
+print(f"\n  added while the base test ran, exploratory: stuck on {sum(stuck['base'])} questions before training and {sum(stuck['trained'])}"
+      f" after, one-sided p {e1['p_one_sided']:.2g}")
+print("\n  the sealed files, checked again")
+for name in sealed:
+    body = (RUNS.parent / "notes" / f"{name}.md").read_bytes()
+    kept = (RUNS.parent / "notes" / f"{name}.sha256").read_text(encoding="utf-8").split()[0]
+    same = hashlib.sha256(body).hexdigest() == kept
+    print(f"    {name + '.md':<28}{kept[:16]}  {'unchanged' if same else 'CHANGED'}")
+    assert same
+
+%% md
+**Of the four predictions that were tests, two came true.** The student opens evidence on more questions, and our judge grades like the paper's judge. A gain in right answers was not shown, and the tokens it saves may be chance. The fifth prediction was exploratory from the start. The student
+reaches 0.40 of the 30B model's accuracy, the bar was 0.8, and the whole interval lies below it.
+
+**Part H, in short.** In 83 minutes the student took over a good part of the teacher's way of working. It opens pages, looks inside them, and gets stuck far less often. A gain in right answers was not shown: 8 questions of 34, after 7. The answers it gives are good, and what is missing comes
+before them. It opens as many pages as the 30B model, and half as many of them are evidence. It also took over one habit that nobody wanted. When it has found nothing, it hardly ever says so.

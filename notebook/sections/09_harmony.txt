@@ -1,0 +1,76 @@
+%% md
+# Part C. The teacher's trajectories
+
+Part C opens the data we train on. GPT-OSS-120B tried every question 16 times, with a different random seed
+each time, and we use two of those seeds: 42 and 43, which make 12,204 trajectories. By the end of this part you will know how the
+teacher's messages are laid out, how long its research runs, what is wrong with some of the rows, and how
+often its two tries agree.
+
+## 8 · One trajectory, message by message
+
+**Theory.** GPT-OSS writes in a format called **Harmony**. Every message has a role, and an assistant message
+also has a **channel**. The `analysis` channel holds the teacher's private reasoning, and `final` holds the
+answer a user would see. A call to a tool is an `analysis` message with a **recipient**: the message is
+addressed to `browser.search`, `browser.open` or `browser.find`, and its text is the arguments as JSON. The
+browser answers with a `tool` message. So one step of research is usually three messages: a thought, a call
+and a result.
+
+%% code @source qrkit.released:outline,trajectory_stats
+# ---- the running example in full: 35 messages, one line each ----
+from collections import Counter
+
+from qrkit.released import ATTACHED_FILE, CALL_RECIPIENTS, exact_answer, malformed, text_of  # what the two use
+
+print(f"  {'':>3}  {'role':<11}{'channel':<10}{'to':<16}{'characters':>11}  what it says")
+print("  " + "-" * 106)
+for i, role, channel, to, name, chars_ in outline(example):
+    text = " ".join(released.text_of(example["messages"][i]).split())
+    print(f"  {i:>3}  {role:<11}{channel or '':<10}{(to or '') if role != 'tool' else '':<16}{chars_:>11,}  {text[:52]}")
+st = trajectory_stats(example)
+print(f"\n  measured: {st['calls']} calls, {st['chars_total']:,} characters, {st['chars_tool'] / st['chars_total']:.0%} of them "
+      f"from the browser")
+
+%% md
+**The teacher knew the answer before it searched.** Its first thought, message 3, already names "kami", and
+then it spends ten calls making sure. That is worth seeing, because fine-tuning copies whole behaviours. What
+our student can learn from this row is not a fact about Shinto. It is the habit of checking a guess against
+pages before answering.
+
+%% code
+# ---- two trajectories as strips: every call in order, as wide as the text it brought back ----
+KIND_COLOR = {"search": F.C1, "open": F.C2, "find": F.C4}
+
+
+def strip(row: dict) -> list[tuple[str, int, int]]:
+    """(tool, characters of thinking before the call, characters of its result) for every call."""
+    out, thought, m = [], 0, row["messages"]
+    for i, x in enumerate(m):
+        if x["recipient"] in released.CALL_RECIPIENTS and i + 1 < len(m):
+            out.append((x["recipient"].split(".")[1], thought, len(released.text_of(m[i + 1]))))
+            thought = 0
+        elif x["role"] == "assistant" and x["channel"] != "final":
+            thought += len(released.text_of(x))
+    return out
+
+
+calls_by_key = stats_df.set_index(["qid", "seed"]).calls
+long_key = min((k for k in calls_by_key.index if k[1] == 42 and calls_by_key[k] == 100), key=lambda k: k[0])
+long_row = released.read_row(*long_key)
+fig, axes = plt.subplots(2, 1, figsize=(10.4, 3.1))
+for ax, row, label in ((axes[0], example, "the running example"), (axes[1], long_row, f"question {long_key[0]}")):
+    x, steps = 0, strip(row)
+    for tool, thought, result in steps:
+        ax.barh(0, thought, left=x, color=F.GRID, height=0.8)
+        ax.barh(0, result, left=x + thought, color=KIND_COLOR[tool], height=0.8, edgecolor=F.SURF, linewidth=0.5)
+        x += thought + result
+    ax.set_yticks([])
+    ax.set_xlim(0, x)
+    ax.set_xticks([0, x], ["0", f"{x:,} characters"])
+    ax.grid(False)
+    for s in ax.spines.values():
+        s.set_visible(False)
+    ax.set_title(f"{label}: {len(steps)} calls", loc="left", fontsize=8.6, color=F.INK2)
+handles = [plt.Rectangle((0, 0), 1, 1, color=c) for c in (*KIND_COLOR.values(), F.GRID)]
+axes[0].legend(handles, [*KIND_COLOR, "thinking"], ncols=4, loc="lower right", bbox_to_anchor=(1.0, 1.0), fontsize=8)
+finish(fig, "08_strips", "Most of a trajectory is what the browser said, not what the teacher wrote",
+       sub="two whole trajectories from left to right; colour is the tool that brought the text back, grey is the teacher's own thinking")

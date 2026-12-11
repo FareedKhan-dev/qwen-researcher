@@ -1,0 +1,37 @@
+%% md
+## 7 · What the code does, and where the numbers disagree
+
+**Theory.** A paper describes a method, and the code is the method. Reading the code settles questions the
+paper leaves open, and four of its details shape our own loop.
+
+- **The loop re-renders the whole conversation every turn.** It sends the full text again and lets the server
+  work it out. Section 17 shows what that costs, and why ours does not.
+- **It stops on a phrase.** An episode ends when a message holds "Exact Answer" and "Confidence", or the word
+  "answer" before a colon. A turn with neither a call nor an answer is simply repeated. One published failure
+  loops this way for 71 turns. Ours ends at the first answer, and gives an
+  empty turn one more try.
+- **The browser always asks for 20 results,** whatever number the model requests.
+- **The judge reads only the final message.** Good research with a badly written last message scores zero.
+
+We also checked the paper against itself, its data and its code. These are the places where two sources give
+different values. We build on none of the disputed numbers without saying so.
+
+%% code
+# ---- every disagreement we found, each with its two sources ----
+print(f"  {'what':<28}{'one source says':<32}{'another says':<42}")
+print("  " + "-" * 100)
+for what, one, src1, two, src2 in paper.INCONSISTENCIES:
+    print(f"  {what:<28}{one:<32}{two:<42}")
+    print(f"  {'':<28}{'  ' + src1:<32}{'  ' + src2:<42}")
+
+%% md
+**None of these changes the paper's main result, and several change how we build.** The learning-rate rows
+matter because we cannot copy a setting on which the authors contradict themselves. The 20 results per search
+matter because the teacher's pages were built that way, so ours must be too. The last three rows are ours to
+measure: Part C counts the malformed calls and the long answers, and the licence row is why our trained
+weights stay private.
+
+**Part B, in short.** The teacher's trajectories cost far more than learning from them, and they are public. A
+closed web makes the test repeatable and shows when the agent reached the right page. The paper's headline
+survives a recount of its own log, and what separates its right answers from its wrong ones is opening the
+gold page.

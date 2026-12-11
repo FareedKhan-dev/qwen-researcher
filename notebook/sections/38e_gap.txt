@@ -1,0 +1,134 @@
+%% md
+## 42 · Where the fresh answers are lost
+
+**Theory.** A wrong answer is lost either in reaching or in choosing. It is lost in reaching when no page that holds the answer was
+ever found, read or marked as fitting. It is lost in choosing when a note already named the answer, or a page with it was marked as
+fitting, and the answer given was another one. The two call for different repairs: deeper or better searching in the first case, a
+better last decision in the second. We sort every wrong answer of the fresh tests by the furthest point it reached, with the stages
+of `scripts/gap_fresh.py`, and recompute them here. Whether a note names the answer is decided by the strict rule of section 10, so
+that stage is a lower bound.
+
+%% code
+# ---- who answered, and how often they were right, on all fresh questions ----
+gold_ = {q: x["answer"] for q, x in items_.items()}
+gap8 = gap_fresh.against_reference(fresh_lab, "base_fresh", f_rows, f_ids, gold_)
+gap9 = gap_fresh.against_reference(more_lab, "base_more", m_rows, m_ids, gold_)
+assert gap8 == json.loads((R2 / "fresh_gap.json").read_text(encoding="utf-8"))["base_fresh"] and gap9 == on_vm9["exploratory"]["gap"]
+print(f"  {'':<34}{'amendment 8':>13}{'amendment 9':>13}{'together':>11}")
+print("  " + "-" * 71)
+for who in ("searcher", "writer"):
+    a_ = [g["right_by"].get(who, 0) for g in (gap8, gap9)]
+    w_ = [g["wrong_by"].get(who, 0) for g in (gap8, gap9)]
+    print(f"  {'answered by the ' + who:<34}" + "".join(f"{x + y:>13}" for x, y in zip(a_, w_)) + f"{sum(a_) + sum(w_):>11}")
+    print(f"  {'  of these right':<34}" + "".join(f"{x:>13}" for x in a_) + f"{sum(a_):>11}   ({sum(a_) / (sum(a_) + sum(w_)):.0%})")
+ends_ = Counter(str(r.get("end", "")).split(":")[0] for r in [*f_rows.values(), *m_rows.values()])
+print(f"\n  how the searcher's turn ended, all {sum(ends_.values())} questions: " + ", ".join(f"{k} {v}" for k, v in ends_.most_common()))
+
+%% code
+# ---- how far each wrong answer got, and the questions only the 30B model got right ----
+wrong_all = Counter(gap8["all_wrong_reached"]) + Counter(gap9["all_wrong_reached"])
+ref_only = Counter(gap8["reference_only_reached"]) + Counter(gap9["reference_only_reached"])
+stages_ = [s for s in reversed(gap_fresh.STAGES) if s != "not finished"]
+print(f"  {'furthest point reached':<30}{'our wrong answers':>20}{'right only for the 30B model':>31}")
+print("  " + "-" * 81)
+for s in stages_:
+    print(f"  {s:<30}{wrong_all[s]:>20}{ref_only[s]:>31}")
+print(f"  {'all':<30}{sum(wrong_all.values()):>20}{sum(ref_only.values()):>31}")
+choosing = wrong_all["a note names the answer"] + wrong_all["page marked as fitting"]
+print(f"\n  lost in choosing, with the answer in a note or on a page marked as fitting: {choosing} of {sum(wrong_all.values())}")
+print(f"  both right {gap8['both'] + gap9['both']}, only ours {gap8['ours_only'] + gap9['ours_only']}, only the 30B "
+      f"model's {gap8['reference_only'] + gap9['reference_only']}, neither {gap8['neither'] + gap9['neither']}")
+
+%% code
+# ---- would another last step have saved them? the three ways again, on amendment 8's fresh writer questions (exploratory) ----
+import lab_report
+
+lab_rows = read_jsonl(R2 / "lab_fresh" / "results.jsonl")
+lab_report.ROWS[:] = lab_rows
+chosen_ = {r["query_id"]: lab_report.ways(r) for r in lab_rows}
+asked_, short_ = {}, {}
+for r in lab_rows:
+    drafts_ = [lab_report.exact(t) for k in lab_report.DRAFTS for t in r.get(k, [])]
+    for a in [*chosen_[r["query_id"]].values(), *[c["candidate"] for c in r["checks"] + r["close"]], *drafts_]:
+        k = answers.normalize_answer(a)
+        if k:
+            key_ = f"{r['query_id']}|{k}"
+            short_.setdefault(key_, a)
+            asked_[key_] = (key_, items_[r["query_id"]]["question"], f"Exact Answer: {short_[key_]}", items_[r["query_id"]]["answer"])
+lab_got = judge.qwen_verdicts(qwen, list(asked_.values()), role="reading", run="lab")
+
+
+def lab_right(q: str, a: str) -> bool:
+    return bool(lab_got.get(f"{q}|{answers.normalize_answer(a)}", {}).get("correct"))
+
+
+print(f"  {len(lab_rows)} questions that went to the writer, {len(asked_)} different answers graded\n")
+for way in ("as the harness did it", "writer, first draft", "from the list's first three, first draft",
+            "from the tournament's first three, first draft", "all drafts, most named"):
+    print(f"    {way:<52}{sum(lab_right(q, c[way]) for q, c in chosen_.items()):>4}")
+among_ = sum(any(lab_right(r["query_id"], a) for a in [c["candidate"] for c in r["checks"] + r["close"]]
+                 + [lab_report.exact(t) for k in lab_report.DRAFTS for t in r.get(k,
+                     [])] + [lab_report.exact(r["answer"])]) for r in lab_rows)
+print(f"    {'the right answer is among all candidates':<52}{among_:>4}")
+
+%% code
+# ---- where the fresh answers are lost, drawn ----
+fig, axes = plt.subplots(1, 2, figsize=(11.0, 3.0), gridspec_kw={"width_ratios": [1, 1.5]})
+ax = axes[0]
+for i, who in enumerate(("searcher", "writer")):
+    a_ = sum(g["right_by"].get(who, 0) for g in (gap8, gap9))
+    w_ = sum(g["wrong_by"].get(who, 0) for g in (gap8, gap9))
+    ax.barh(i, a_, color=F.C3, height=0.6)
+    ax.barh(i, w_, left=a_, color=F.GRID, height=0.6)
+    ax.text(a_ / 2, i, str(a_), ha="center", va="center", color="white", weight="bold", fontsize=9)
+    ax.text(a_ + w_ / 2, i, str(w_), ha="center", va="center", color=F.INK2, fontsize=9)
+    ax.text(a_ + w_ + 1.5, i, f"{a_ / (a_ + w_):.0%} right", va="center", fontsize=8.6, color=F.INK2)
+ax.set_yticks([0, 1], ["the searcher", "the writer, after\n30 calls"])
+ax.invert_yaxis()
+ax.set_xlim(0, 150)
+ax.set_xlabel("fresh questions answered (green: right)")
+ax.grid(False)
+ax = axes[1]
+cols_g = {"a note names the answer": F.C2, "page marked as fitting": "#f3a57c", "page read, not marked": "#cfd8e3",
+          "page found, not read": "#b3c2d3", "page never found": F.MUTED}
+left_ = 0
+for s in stages_:
+    w_ = wrong_all[s]
+    if w_:
+        ax.barh(0, w_, left=left_, color=cols_g[s], height=0.55, edgecolor=F.SURF)
+        ax.text(left_ + w_ / 2, 0, str(w_), ha="center", va="center", fontsize=9,
+                color="white" if s in (stages_[0], stages_[-1]) else F.INK2)
+        left_ += w_
+ax.set_xlim(0, left_)
+ax.set_yticks([])
+ax.set_xlabel(f"our {left_} wrong answers on fresh questions, by the furthest point reached")
+ax.legend([plt.Rectangle((0, 0), 1, 1, color=cols_g[s]) for s in stages_], stages_, ncols=3, fontsize=7.8, loc="upper left",
+          bbox_to_anchor=(0, 1.36))
+ax.grid(False)
+s_right = sum(g["right_by"].get("searcher", 0) for g in (gap8, gap9))
+s_all = s_right + sum(g["wrong_by"].get("searcher", 0) for g in (gap8, gap9))
+finish(fig, "42_lost", f"The searcher is right on {s_right} of the {s_all} questions it answers, and {choosing} of {left_} wrong answers "
+                       f"had the answer within reach",
+       sub="all fresh questions of amendments 8 and 9, labels of the primary judge; a note naming the answer is checked by a strict rule")
+
+%% md
+**More wrong answers are lost in choosing than in reaching.** When the searcher answers on its own, it is right on 57 of 67,
+85%. When its 30 calls run out and the writer answers, it is right on 34 of 112, 30%, and the calls ran out on 112 of the 179
+questions. Of our 88 wrong answers, 48 had the answer within reach: a note already named it on 21, and a page that holds it was
+marked as fitting on 27, while 24 never found such a page. The 32 questions that only the 30B model got right look the same. On 14
+of them a note named the answer, and on 9 more a page with it was marked as fitting.
+
+A better last step is not the cure. On the 35 fresh questions that went to the writer, the harness's own answer was right on 8,
+and new drafts of the three ways were right on 10 or 11. A new draft of the harness's own way, top3, gets 10 where the run got 8,
+so drafts of one way already differ by a few answers, and the three ways cannot be told apart here. The right answer was among all
+the candidates on 13.
+
+The lever is the searcher itself. It is right far more often than the writer, and it answers only when it has settled the
+question. More calls would let it settle more of the questions that now go to the writer. That is the next experiment, and it
+has not been run.
+
+**Part J, in short.** The untrained 4B model, in a harness where it reads every page it is shown, answers 28 of 58 fresh questions,
+where the first harness answered 7 of 34 (H8 met). The trained model does not search better there (H9 not met). On 121 more fresh
+questions it is right on 63 and OpenResearcher-30B on 71, a ratio of 0.887 whose lower bound of 0.763 misses the sealed bar of 0.8
+(H10 not met). Over all 179 fresh questions the ratio is 0.919, exploratory. Most of its wrong answers had the answer within
+reach, and most of those were written after the searcher's calls ran out.

@@ -1,0 +1,28 @@
+{
+ "questions": 31,
+ "questions_expected": 31,
+ "drafts_per_question": 2,
+ "right_drafts": {
+  "notes": 15,
+  "top3": 24,
+  "tournament": 27
+ },
+ "score": {
+  "notes": 7.5,
+  "top3": 12.0,
+  "tournament": 13.5
+ },
+ "right_in_every_draft": {
+  "notes": 7,
+  "top3": 11,
+  "tournament": 12
+ },
+ "last_step": "top3",
+ "rule": "the highest score wins, unless a cheaper last step (notes, then top3, then tournament) is within 2.0 of it",
+ "answers_graded": 64,
+ "written_utc": "2026-12-11 03:07:10",
+ "credits": {
+  "reading": 68.6,
+  "all": 403.0
+ }
+}

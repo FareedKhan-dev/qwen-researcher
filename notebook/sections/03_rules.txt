@@ -1,0 +1,120 @@
+%% md
+## 2 · The rules, and the predictions sealed before the test
+
+**Theory.** Three rules hold for the whole notebook.
+
+- **The benchmark stays encrypted.** BrowseComp-Plus, our test, publishes its questions and answers scrambled
+  with a **canary string**, so that web crawlers do not feed them to the next generation of models. We decrypt
+  them only into a folder that is never shared. Outputs and figures show question ids and counts, never a
+  question, an answer, or a search query written from one, because a query often repeats the question.
+- **The licence chain is respected.** The teacher's trajectories are released under MIT, but their questions
+  come from MiroVerse, which is licensed CC-BY-NC-4.0. So the trained weights stay private.
+- **Predictions come first.** A small test invites wishful reading. We wrote the hypotheses, the statistics
+  and the stopping rules down, and hashed the file before the first scored question. A hash is a fingerprint: if
+  one letter of the file changes later, it no longer fits.
+
+The plan then met the machine, four times. Each time we wrote down what we had seen and what we would change, and
+hashed that too, before the change took effect and before anyone had read a single test answer.
+
+| Amendment | What it changed | What had happened |
+|---|---|---|
+| 1 | Tighter limits per turn and per question, eight questions at a time, launches by the clock | The first evening showed how slow long conversations are |
+| 2 | Running questions wait for room on the server | Their contexts outgrew its memory |
+| 3 | The base test starts once more, 60 minutes of launches, 100 of training | The laptop that drove the run had to go off |
+| 4 | More of the memory stays free, 80 minutes of launches, 90 of training | The memory overflowed again |
+
+Only the first one touches what a model may do, and it does so for both models alike. Three more notes were hashed while the tests were
+running, before anyone had read an answer. They change nothing in the comparison and only add to it. The fifth defines one more thing to count
+(section 30). The sixth plans a control for one of our own choices, if there is time left for it (section 33). The seventh asks both
+models for a last answer where they ran out (section 29). Amendments 8 and 9 came after Part H was finished, and they seal the
+tests of a second harness on fresh questions (section 41).
+
+%% code
+# ---- how the benchmark is scrambled: XOR with a hash of the canary, shown on a sentence of ours ----
+import base64
+
+
+def scramble(text: str, password: str) -> str:
+    """The dataset's scheme: XOR with the repeated SHA-256 of a password, then base64."""
+    data = text.encode("utf-8")
+    key = hashlib.sha256(password.encode("utf-8")).digest()
+    key = (key * (len(data) // len(key) + 1))[:len(data)]
+    return base64.b64encode(bytes(x ^ y for x, y in zip(data, key))).decode("ascii")
+
+
+from qrkit import bcplus
+
+hidden = scramble("This sentence is ours, so it may be shown.", "a password of ours")
+print(f"  scrambled : {hidden}")
+print(f"  restored  : {bcplus._decrypt(hidden, 'a password of ours')}")
+shape = bcplus.shape()
+print(f"\n  BrowseComp-Plus, read with the real canary: {shape['questions']} questions")
+for kind in ("gold", "evidence", "negatives"):
+    v = shape[kind]
+    print(f"  {kind:<10} pages per question: mean {sum(v) / len(v):5.2f}, from {min(v)} to {max(v)}")
+
+%% code
+# ---- the seals: each file's hash now, against the hash recorded when it was sealed ----
+sealed = {}
+for name in ("hypotheses", *(f"hypotheses_amendment{k}" for k in range(1, 10))):
+    now = hashlib.sha256((config.NOTES / f"{name}.md").read_bytes()).hexdigest()
+    recorded, note = (config.NOTES / f"{name}.sha256").read_text(encoding="utf-8").splitlines()[:2]
+    assert now == recorded.split()[0], f"{name}.md changed after it was sealed"
+    sealed[name] = (config.NOTES / f"{name}.md").read_text(encoding="utf-8")
+    print(f"  {name + '.md':<28} sha256 {now[:20]}...  unchanged")
+    print(f"  {'':<28} {note.lstrip('# ')}")
+
+%% code
+# ---- the five hypotheses, as sealed ----
+table = [[c.strip() for c in line.strip("|").split("|")] for line in sealed["hypotheses"].splitlines()
+         if re.match(r"^\| H\d", line)]
+for name, prediction, test in table:
+    print(textwrap.fill(prediction, width=108, initial_indent=f"  {name:<17}", subsequent_indent=" " * 19))
+    print(textwrap.fill(test, width=108, initial_indent=" " * 17 + "by ", subsequent_indent=" " * 20) + "\n")
+
+%% code
+# ---- the same predictions as numbers: the verdicts in section 34 are checked against these ----
+TARGETS = {
+    "H1 one-sided McNemar p, trained above base, below": 0.05,
+    "H2 one-sided McNemar p, gold or evidence page opened, below": 0.05,
+    "H3 one-sided Wilcoxon p, fewer generated tokens, below": 0.05,
+    "H4 judge agreement with GPT-4.1, at least": 0.95,
+    "H5 accuracy over OpenResearcher-30B's, at least (exploratory)": 0.80,
+}
+for k, v in TARGETS.items():
+    print(f"  {k:<64}{v:>6.2f}")
+
+%% md
+A prediction is only useful if the test could have shown it wrong. So the sealed file also holds a **power
+table**: the smallest true gain that the main test finds four times out of five, for each test size we might
+reach. The next cell recomputes it with the code that runs the real test.
+
+%% code @source qrkit.stats:mcnemar_power,detectable_gain
+# ---- the power table, recomputed: the smallest gain found 80% of the time ----
+sizes = [40, 60, 80, 100, 120, 150, 200, 400, 830]
+power = {d: [100 * detectable_gain(n, d) for n in sizes] for d in (0.2, 0.3)}
+print(f"  {'questions':>10}{'20% disagree':>15}{'30% disagree':>15}")
+print("  " + "-" * 40)
+for i, n in enumerate(sizes):
+    print(f"  {n:>10}{power[0.2][i]:>12.1f} pt{power[0.3][i]:>12.1f} pt")
+fig, ax = plt.subplots(figsize=(7.4, 3.4))
+for d, color, dy in ((0.3, F.C2, 1.6), (0.2, F.C1, -2.6)):
+    ax.plot(sizes, power[d], "o-", color=color, lw=2, ms=5)
+    ax.text(sizes[3], power[d][3] + dy, f"the models disagree on {d:.0%} of questions", color=F.INK2, fontsize=8)
+ax.set_xscale("log")
+ax.set_xticks(sizes, [str(s) for s in sizes])
+ax.minorticks_off()
+ax.set_ylim(0, 24)
+ax.set_xlabel("questions both models answer")
+ax.set_ylabel("smallest gain found (points)")
+finish(fig, "02_power", f"At 60 questions only a gain of {power[0.2][1]:.0f} to {power[0.3][1]:.0f} points is reliably visible",
+       sub="one-sided exact McNemar test at 0.05, the gain detected with 80% power; the two lines are two guesses at how often the "
+           "models disagree")
+
+%% md
+**A small test sees only large changes.** With 40 questions the main test reliably finds a gain of 18 to 22 points. With all 830 it would find 4 to 5. We knew
+before the first question that the card's hours would pay for a small part of the 830, so a true gain in accuracy could easily stay hidden. That is why
+two of the five predictions are about how the student works. Such a change shows on every question, right or wrong.
+
+**Part A, in short.** A laptop, one rented card and two model APIs do the work, each under a hard limit. Every paid answer is stored. The predictions
+are hashed, and so is every later change to the plan. The benchmark's questions stay out of sight.

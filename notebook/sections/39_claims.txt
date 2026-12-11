@@ -1,0 +1,71 @@
+%% md
+# Part K. Closing
+
+## 43 · What is claimed, and what is not
+
+%% code
+# ---- every claim with its number and the section that measured it ----
+page_same = json.loads((RUNS / "data" / "page_check.json").read_text(encoding="utf-8"))
+snippets_ = json.loads((RUNS / "data" / "snippet_validation.json").read_text(encoding="utf-8"))["configs"]
+garbled = json.loads((RUNS / "data" / "malformed_kinds.json").read_text(encoding="utf-8"))["kinds"].values()
+share_of = {s: f"{different[s]} pages, {useful[s] / different[s]:.0%} of them evidence" for s in SYSTEM}
+claims = [
+    ("The released trajectories hold calls that never ran", "10",
+     f"{int((both.malformed > 0).sum()):,} of {len(both):,} rows; a page came back after {sum(v['followed_by_a_result'] for v in garbled)} "
+     f"of {sum(v['messages'] for v in garbled):,} such messages"),
+    ("The rebuilt browser matches the one behind the paper's runs", "16",
+     f"{page_same['same'] / page_same['pages_compared']:.1%} of opened pages "
+     f"identical, {max(v['rate'] for v in snippets_.values()):.1%} of snippets"),
+    ("The test server runs the same models as the library", "27",
+     f"{check('vllm_base_vs_fp32')['mean_abs']:.3f} and {check('vllm_trained_vs_fp32')['mean_abs']:.3f} per token, 16-bit rounding "
+     f"is {check('hf_bf16_base_vs_fp32')['mean_abs']:.3f} and {check('hf_bf16_trained_vs_fp32')['mean_abs']:.3f}"),
+    ("No training question is a copy of a test question", "22",
+     f"closest pair {top[0][1][0]:.2f}, damaged copies start at {min(v[0] for v in caught.values()):.2f}"),
+    ("A 4B model trains on 32,000-token lessons on one 48 GB card", "24 to 26",
+     f"{max(u['peak_gib'] for u in ups):.0f} GiB at the peak, {plan_['tokens_per_second']:,} tokens a second"),
+    ("Our judge grades like the paper's judge", "28", f"{agree4:.0%} of 300 answers"),
+    ("After 480 lessons the student opens evidence on more questions", "30",
+     f"on {sum(opened['base'])} before and {sum(opened['trained'])} after, of {N}, one-sided p {h2['p_one_sided']:.3f}"),
+    ("It gets stuck on fewer", "30",
+     f"on {sum(stuck['base'])} before and {sum(stuck['trained'])} after, one-sided p {e1['p_one_sided']:.1g}, exploratory"),
+    ("A gain in right answers is not shown", "29",
+     f"{sum(b)} before and {sum(t)} after, of {N}, interval {100 * gap['low']:+.0f} to {100 * gap['high']:+.0f} points, one-sided "
+     f"p {h1['p_one_sided']:.2f}"),
+    ("It opens many more pages, and a smaller share of them is evidence", "32",
+     f"before {share_of['base']}; after {share_of['trained']}; the 30B model {share_of['reference']}; exploratory"),
+    ("A larger Qwen model can often tell the right page from its title and preview", "32",
+     f"it picks a gold page on {gold_picks} of {len(all_)} screens, exploratory"),
+    ("After the training it sounds sure when it has found nothing", "31",
+     f"last answers: says {late['says']:.0%}, right on {late['right'] * late['n']:.0f} of {late['n']}, exploratory"),
+    ("A Qwen teacher runs the same loop from a laptop", "36",
+     f"{solved} of {len(qwen_t)} solved, GPT-OSS-120B {solved_oss} of {2 * len(qwen_t)}"),
+    ("In a harness where it reads every page, the untrained 4B model answers more", "41",
+     f"{H8['new_right']} of {H8['n_new']} fresh questions, the first harness {H8['old_right']} of {H8['n_old']}, one-sided "
+     f"p {H8['p_one_sided']:.4f}"),
+    ("The trained model does not search better in that harness", "41",
+     f"{H9['trained_right']} against {H9['base_right']} of {H9['n']}, two-sided p {H9['p_two_sided']:.3f}"),
+    ("At least 0.8 of the 30B model's accuracy is not shown on 121 new questions", "41",
+     f"{h10['ours_right']} against {h10['reference_right']}, ratio {h10['ratio']:.3f}, one-sided lower "
+     f"bound {h10['ratio_low_one_sided']:.3f}"),
+    ("Over all fresh questions the ratio clears 0.8", "41",
+     f"{pooled['ours_right']} against {pooled['reference_right']} of {pooled['n']}, lower bound {pooled['ratio_low_one_sided']:.3f}"
+     f", exploratory"),
+    ("The searcher is right far more often than the writer", "42",
+     f"{s_right} of {s_all} against {sum(g['right_by'].get('writer', 0) for g in (gap8, gap9))} "
+     f"of {sum(g['right_by'].get('writer', 0) + g['wrong_by'].get('writer', 0) for g in (gap8, gap9))}, exploratory"),
+]
+for what, where, got in claims:
+    print(f"  {what}\n      {got}   (section {where})")
+
+%% md
+**What is not claimed.**
+
+- **A more accurate model through training.** The trained student is right on 8 of 34 questions and the base model on 7, and the interval runs from 9 points worse to 15 points better. In the second harness the trained searcher did no better either.
+- **A score on the benchmark.** We tested 34 of its 830 questions in Part H and 179 fresh ones in Part J, with our own limits on calls, tokens and space. Our numbers can be compared with each other, with the 30B model's published answers only as whole systems, and with no leaderboard.
+- **The paper's result at a smaller size.** The paper's student has 30B parameters and learned from about 55,000 trajectories. Ours has 4B, learned from 480 through a small correction, and could already use tools when we started.
+- **A 4B model level with the 30B model.** On the 121 questions of the last test it reaches 0.887 of the 30B model's accuracy, and the sealed bar of 0.8 was not shown. The 179 fresh questions together clear it, but that number is exploratory. The two systems also ran in different harnesses.
+- **Training as the only cure for loops.** A higher temperature, a penalty on repeated words, or a rule that refuses a search already made might do the same. We tested none of them.
+- **More than one run.** There was one training run, and each question was asked once. Another run would give other numbers.
+- **The reasons in sections 31, 32 and 42.** We looked for them after we knew the results. They are leads for the next study.
+
+**With more hours** we would first give the searcher of the second harness more calls. It is right on 85% of the questions it answers itself and the writer on 30%, and most wrong answers were written after its 30 calls ran out. Then we would return to the lessons: more of those where the answer is not on the first screen, so that there is something to choose, and some that end with "I could not find it".

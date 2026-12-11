@@ -1,0 +1,314 @@
+%% md
+## 30 · How it works now
+
+**Theory.** Accuracy is the last link of a chain. Before it come the searches, the pages, and the decision to stop. A few
+hundred lessons may move those links long before they move the final score, so two of our sealed predictions are
+about behaviour, and neither needs a judge.
+
+H2 is about evidence. BrowseComp-Plus lists, for every question, the pages that hold the answer or support it, and
+we count the questions on which a model opened at least one of them. H3 is about effort, the number of tokens a model writes
+for one question. For H3 we use the **Wilcoxon signed-rank test**. It takes the difference on each question, ranks the
+differences by size, and asks whether the large ones lean to one side. A few extreme questions cannot decide it
+alone.
+
+%% code @source qrkit.agent:LINK,pages_shown,on_screen
+# ---- H2: did it open a page that holds the evidence? ----
+gold_of = {q: set(bcplus.doc_ids(q)["gold"]) for q in ids}
+evidence_of = {q: set(bcplus.doc_ids(q)["evidence"]) | gold_of[q] for q in ids}
+
+
+def screens_of(s: str, q: str) -> list[dict[int, str]]:
+    """For every search on one question, the results that its first screen showed: link number -> page id."""
+    pages_ = pages_shown(np.load(EVAL / f"{s}_test" / "tokens" / f"{q}.npy"))
+    return [on_screen(p, c["hits"]) for c, p in zip(runs_[s][q]["calls_log"], pages_, strict=True) if "hits" in c]
+
+
+screens = {s: {q: screens_of(s, q) for q in ids} for s in ("base", "trained")}
+opened = {s: [int(bool(runs_[s][q]["target_opened"])) for q in ids] for s in ("base", "trained")}
+searched = {s: [int(any(evidence_of[q] & set(x.values()) for x in screens[s][q])) for q in ids] for s in ("base", "trained")}
+any_open = {s: [int(bool(runs_[s][q]["opened"])) for q in ids] for s in ("base", "trained")}
+print(f"  {'of ' + str(N) + ' questions':<44}{'base':>8}{'trained':>10}")
+print("  " + "-" * 62)
+for what, d in (("an evidence page was on a results screen", searched), ("any page was opened", any_open),
+                ("an evidence page was opened", opened)):
+    print(f"  {what:<44}{sum(d['base']):>8}{sum(d['trained']):>10}")
+h2 = mcnemar_exact(opened["trained"], opened["base"])
+need = next(v for k, v in TARGETS.items() if k.startswith("H2"))
+h2_met = h2["p_one_sided"] < need
+print(f"\n  evidence opened only by the trained model on {h2['a_only']} questions, only by the base model on {h2['b_only']}")
+print(f"  chance of this or better with no effect: {h2['p_one_sided']:.3f}  (two-sided {h2['p_two_sided']:.3f})")
+print(f"  H2, more evidence opened with p below {need}: {'MET' if h2_met else 'NOT MET'}")
+
+%% code @source qrkit.stats:wilcoxon_signed_rank
+# ---- H3: how much does it write? ----
+wrote = {s: np.array([runs_[s][q]["generated_tokens"] for q in ids]) for s in ("base", "trained")}
+w3 = wilcoxon_signed_rank(list(wrote["trained"]), list(wrote["base"]))
+p3 = 0.5 * math.erfc(-w3["z"] / math.sqrt(2))  # the lower tail: the trained model writes less
+fewer = int((wrote["trained"] < wrote["base"]).sum())
+print(f"  {'tokens written per question':<34}{'base':>10}{'trained':>10}")
+print("  " + "-" * 54)
+for what, f in (("median", np.median), ("mean", np.mean), ("most", np.max)):
+    print(f"  {what:<34}{f(wrote['base']):>10,.0f}{f(wrote['trained']):>10,.0f}")
+print(f"\n  the trained model writes less on {fewer} of {N} questions")
+print(f"  Wilcoxon z {w3['z']:.2f}, chance with no effect {p3:.2g}")
+need = next(v for k, v in TARGETS.items() if k.startswith("H3"))
+h3_met = p3 < need
+print(f"  H3, fewer tokens with p below {need}: {'MET' if h3_met else 'NOT MET'}")
+fig, ax = plt.subplots(figsize=(5.8, 4.9))
+lim = (1_000, 50_000)
+ax.plot(lim, lim, color=F.INK2, lw=1, ls="--")
+for k, (name, f, c) in enumerate(kinds4):
+    sel = [i for i, (x, y) in enumerate(zip(t, b)) if f(x, y)]
+    ax.scatter(wrote["base"][sel], wrote["trained"][sel], s=34, color=c if name != "neither" else "#b9b7b0", label=name, zorder=3)
+ax.set_xscale("log")
+ax.set_yscale("log")
+ax.set_xlim(*lim)
+ax.set_ylim(*lim)
+ax.set_xlabel("tokens the base model wrote")
+ax.set_ylabel("tokens the trained model wrote")
+ax.text(1_150, 1_420, "same effort", rotation=45, rotation_mode="anchor", fontsize=8.2, color=F.INK2)
+ax.legend(title="answered correctly by", title_fontsize=8, fontsize=8, loc="upper left")
+finish(fig, "30_tokens", f"On {fewer} of {N} questions the trained model writes less",
+       sub="one dot per question; below the dashed line the trained model wrote less")
+
+%% md
+**H2 is met and H3 is not.** The trained model opened an evidence page on 16 questions, the base model on 10. Seven questions were won and one was lost, and
+fair coins do that well in 35 of 1,000 tries. The pages were within reach for both: one was on a results screen for 27 and 29 of the 34 questions. What
+changed is that the student now looks behind the link.
+
+It also writes less, on 22 of the 34 questions, and the median falls by a quarter. But the chance of such a result without any effect is 6%, and we had asked for
+less than 5. So this prediction counts as missed.
+
+The third question is one we had not thought of. While the base test was running we looked at its records, counts only, to see why
+so many questions never reached an answer. The untrained model often sends the same search again, and again, until a limit ends the
+question.
+
+So we wrote down a definition. A search **brings nothing new** when every page it returns was already returned by an earlier
+search on the same question. A model is **stuck** when ten searches in a row bring nothing new. The definition was hashed before the
+training began, so it could not be fitted to the trained model. But it came after a look at the base model. That makes it an
+exploration. It stands beside the five predictions and replaces none of them.
+
+%% code @source qrkit.agent:stale_searches
+# ---- does it get stuck? the note hashed before the training ----
+from matplotlib.colors import ListedColormap
+from qrkit.agent import STUCK_AFTER
+
+found = {s: {q: [set(c["hits"]) for c in runs_[s][q]["calls_log"] if "hits" in c] for q in ids} for s in ("base", "trained")}
+published = json.loads((RUNS / "data" / "stale_searches.json").read_text(encoding="utf-8"))
+big = {r["id"]: r for r in published["openresearcher_30b"]}
+trails = {"base": [stale_searches(found["base"][q]) for q in ids], "trained": [stale_searches(found["trained"][q]) for q in ids],
+          "the 30B model, same questions": [big[q] for q in ids], "the 800 lessons": published["lessons"]}
+print(f"  {'':<32}{'questions':>10}{'searches':>10}{'nothing new':>13}{'stuck on':>10}{'longest run':>13}")
+print("  " + "-" * 88)
+for s, rows_ in trails.items():
+    total = sum(r["searches"] for r in rows_)
+    print(f"  {s:<32}{len(rows_):>10}{total:>10,}{sum(r['stale'] for r in rows_) / total:>13.0%}{sum(r['stuck'] for r in rows_):>10}"
+          f"{max(r['longest'] for r in rows_):>13}")
+stuck = {s: [int(r["stuck"]) for r in trails[s]] for s in ("base", "trained")}
+e1 = mcnemar_exact(stuck["base"], stuck["trained"])
+print(f"\n  stuck only before training on {e1['a_only']} questions, only after it on {e1['b_only']}")
+print(f"  chance of this or better with no effect: {e1['p_one_sided']:.2g}  (two-sided {e1['p_two_sided']:.2g}), exploratory")
+
+
+def had_by_then(s: str, q: str, start: int) -> tuple[bool, bool]:
+    """Before search number `start`: had a results screen shown an evidence page, and had the model opened one?"""
+    k, listed, read = 0, False, False
+    for c in runs_[s][q]["calls_log"]:
+        if "hits" in c:
+            k += 1
+            if k == start:
+                break
+            listed |= bool(evidence_of[q] & set(screens[s][q][k - 1].values()))
+        else:
+            read |= bool(c.get("target"))
+    return listed, read
+
+
+for s in ("base", "trained"):
+    had = [had_by_then(s, q, r["start"]) for q, r in zip(ids, trails[s]) if r["stuck"]]
+    if had:
+        print(f"  {s}: stuck on {len(had)}, with evidence already on the screen on {sum(a for a, _ in had)}, and already opened "
+              f"on {sum(b_ for _, b_ in had)}")
+
+longest_ = max(len(found[s][q]) for s in found for q in ids)
+order_ = sorted(ids, key=lambda q: -len(found["base"][q]))
+fig, axes = plt.subplots(1, 2, figsize=(10.8, 4.4), sharey=True)
+for ax, s in zip(axes, ("base", "trained")):
+    grid_ = np.zeros((N, longest_))
+    for y, q in enumerate(order_):
+        seen_ = set()
+        for x, docs in enumerate(found[s][q]):
+            grid_[y, x] = 2 if docs <= seen_ else 1
+            seen_ |= docs
+    ax.imshow(grid_, aspect="auto", interpolation="nearest", vmin=0, vmax=2, cmap=ListedColormap([F.SURF, F.C1, F.C8]),
+              extent=(0, longest_, N, 0))
+    ax.hlines(range(1, N), 0, longest_, color=F.SURF, lw=1.2)
+    ax.set_title(f"{s} model", loc="left", fontsize=9.5, color=F.INK2)
+    ax.set_xlabel("searches on the question, in order")
+    ax.set_yticks([])
+    ax.grid(False)
+axes[0].set_ylabel(f"the {N} questions, same order in both")
+axes[0].legend([plt.Rectangle((0, 0), 1, 1, color=c) for c in (F.C1, F.C8)], ["brought a new page", "brought nothing new"], fontsize=8.4,
+               loc="lower right")
+finish(fig, "30_stuck", f"The base model gets stuck on {sum(stuck['base'])} of {N} questions, the trained model on {sum(stuck['trained'])}",
+       sub=f"one row per question, one cell per search; stuck means {STUCK_AFTER} searches in a row without a new page")
+
+%% md
+**After the training it gets stuck far less often.** The base model gets stuck on 21 of the 34 questions and the trained model on 6. Sixteen questions are stuck only before the training,
+and one only after it. Without any effect, so lopsided a result comes up about once in 7,000 tries.
+
+The left half of the picture explains why the base model answers so little. On 16 of its 21 stuck questions an evidence page had already been on its screen before
+the loop began, and it had opened one on 3. The way forward was there to see, and it kept asking. The questions alone do not cause this, since on the same ones the paper's 30B model
+is never stuck.
+
+It also explains the trouble of section 19. A stuck question fills its context up to the limit, and several of those at once overflowed the server. We had repaired the
+server twice before we looked at what was filling it.
+
+Why does it not simply stop? The records keep the exact words of every turn, so we can watch a loop begin. The next cell counts how often a turn
+is a copy of the turn before it, the thought and the call together, word for word. Then it asks the same question after one copy, after two
+copies in a row, and so on.
+
+%% code
+# ---- how a loop closes: the chance of one more copy after k copies in a row ----
+HEAD = template.encode("<|im_start|>assistant\n<think>\n")
+
+
+def own_turns(ids_: np.ndarray) -> list[bytes]:
+    """What the model wrote in each turn of one conversation, cut out of its row of tokens."""
+    ids_ = ids_.astype(np.int32)
+    ids_ = ids_[:-len(HEAD)] if ids_[-len(HEAD):].tolist() == HEAD else ids_  # a turn we had opened when a limit ended the question
+    begins = [i + len(HEAD) for i in np.flatnonzero(ids_ == HEAD[0]) if ids_[i:i + len(HEAD)].tolist() == HEAD]
+    stops = np.append(np.flatnonzero(np.isin(ids_, template.STOP_IDS)), len(ids_))
+    return [ids_[a:stops[np.searchsorted(stops, a)]].tobytes() for a in begins]
+
+
+def one_more_copy(talks: list[list[bytes]], last: int = 6) -> list[tuple[int, int]]:
+    """For k = 0, 1, ... `last` or more copies in a row: how often the next turn was another copy, and out of how many."""
+    hit, all_ = [0] * (last + 1), [0] * (last + 1)
+    for turns_ in talks:
+        k = 0
+        for a, b_ in zip(turns_, turns_[1:]):
+            hit[min(k, last)] += a == b_
+            all_[min(k, last)] += 1
+            k = k + 1 if a == b_ else 0
+    return list(zip(hit, all_))
+
+
+talks = {s: [own_turns(np.load(EVAL / f"{s}_test" / "tokens" / f"{q}.npy")) for q in ids] for s in ("base", "trained")}
+SEEN = 8 * len(ups)  # the lessons the student got to see
+talks["the lessons"] = [own_turns(tr_ids[a:b_]) for a, b_ in zip(tr_off[:SEEN], tr_off[1:SEEN + 1])]
+again_ = {s: one_more_copy(v) for s, v in talks.items()}
+print(f"  {'copies in a row so far':<26}" + "".join(f"{s:>22}" for s in again_))
+print("  " + "-" * 92)
+for k in range(7):
+    cells_ = "".join(f"{(f'{h} of {n:,}' + (f' = {h / n:.0%}' if n else '')) if n else '-':>22}" for h, n in (again_[s][k] for s in again_))
+    print(f"  {('none' if k == 0 else f'{k} or more' if k == 6 else k):<26}{cells_}")
+fig, ax = plt.subplots(figsize=(8.6, 3.2))
+share_ = [100 * h / n if n else 0 for h, n in again_["base"]]
+ax.bar(range(7), share_, color=[F.C1] + [F.C8] * 6, width=0.66)
+for k, v in enumerate(share_):
+    ax.text(k, v + 2, f"{v:.1f}%" if 99 < v < 100 else f"{v:.0f}%", ha="center", fontsize=9, color=F.INK2)
+ax.set_xticks(range(7), ["none", "1", "2", "3", "4", "5", "6 or more"])
+ax.set_ylim(0, 112)
+ax.set_xlabel("times in a row the base model has already copied its last turn")
+ax.set_ylabel("next turn is a copy too (%)")
+ax.grid(axis="x", visible=False)
+finish(fig, "30_copies", f"After one copy another is likely: {share_[0]:.0f}% before the first, {share_[1]:.0f}% after "
+                         f"it, {again_['base'][6][0]} of {again_['base'][6][1]} after six",
+       sub="turns of the untrained model that repeat the turn before word for word, thought and call together")
+
+%% md
+**After one copy, another is likely.** When a turn is not a copy itself, the base model copies it 3 times in 100. After one copy the next turn is a copy two times out of three, and after six in a row
+it was a copy in 691 of 692 cases.
+
+Two explanations fit, and this count cannot tell them apart. Every copy in the conversation is one more example of what comes next, and a language model follows its examples. Or some questions are simply prone to
+loops, and only those are left in the lower rows. Either way nothing arrives to break the pattern, because the same search brings back the same page. Like the count of stuck questions, this one is exploratory.
+
+The 480 lessons the student saw hold 6,641 pairs of neighbouring turns and not one copy. After the training a first copy is four times rarer, and 6 of 15 first copies led to a second one,
+where it had been 26 of 39. The few loops that still grow long hold as firmly as before.
+
+%% code
+# ---- the working style in numbers, with the teacher's own lessons beside it ----
+def style(rows: list[dict]) -> dict:
+    """Averages per question of one model's runs."""
+    calls = [Counter(k.split(".")[-1] for k, n in (r["calls"] or {}).items() for _ in range(n)) for r in rows]
+    per_turn = [x["tokens"] for r in rows for x in r["turns"]]
+    return {"turns": np.mean([len(r["turns"]) for r in rows]), "searches": np.mean([c["search"] for c in calls]),
+            "pages opened": np.mean([c["open"] for c in calls]), "finds in a page": np.mean([c["find"] for c in calls]),
+            "tokens per turn, median": np.median(per_turn),
+            "context at the end, thousands": np.mean([r["prompt_tokens"] for r in rows]) / 1000}
+
+
+CALLED = re.compile(r"<function=browser\.(\w+)>")
+
+
+def open_after_search(talks_: list[list[bytes]]) -> float:
+    """After a search, how often (in %) is the next turn's call an opening?"""
+    pairs_ = Counter()
+    for turns_ in talks_:
+        moves = [(CALLED.search(template.tokenizer().decode(np.frombuffer(x, dtype=np.int32).tolist())) or ["", "answer"])[1]
+                 for x in turns_]
+        pairs_.update(b_ for a, b_ in zip(moves, moves[1:]) if a == "search")
+    return 100 * pairs_["open"] / sum(pairs_.values())
+
+
+taught = [tuple(k) for k in selection["train_order"][:SEEN]]
+by_kind = stats_df.set_index(["qid", "seed"]).loc[taught]
+spans = [np.diff(np.flatnonzero(np.diff(np.r_[0, (k > 0).astype(int), 0])))[::2] for k in lessons[:SEEN]]
+teacher_style = {"turns": float((by_kind.calls + 1).mean()), "searches": float(by_kind.search.mean()),
+                 "pages opened": float(by_kind.open.mean()),
+                 "finds in a page": float(by_kind.find.mean()), "tokens per turn, median": float(np.median(np.concatenate(spans))),
+                 "context at the end, thousands": float(lengths[:SEEN].mean()) / 1000}
+styles = {s: style([runs_[s][q] for q in ids]) for s in ("base", "trained")}
+for d_, who in ((styles["base"], "base"), (styles["trained"], "trained"), (teacher_style, "the lessons")):
+    d_["after a search, opens a page (%)"] = open_after_search(talks[who])
+print(f"  {'per question':<34}{'base':>10}{'trained':>10}{'the lessons':>14}")
+print("  " + "-" * 68)
+for k in styles["base"]:
+    print(f"  {k:<34}{styles['base'][k]:>10.1f}{styles['trained'][k]:>10.1f}{teacher_style[k]:>14.1f}")
+fig, axes = plt.subplots(1, 2, figsize=(10.6, 3.2), gridspec_kw={"width_ratios": [1.2, 1]})
+ax = axes[0]
+tallest = max(d["searches"] for d in (*styles.values(), teacher_style))
+for j, (tool, c) in enumerate((("searches", KIND_COLOR["search"]), ("pages opened", KIND_COLOR["open"]),
+                               ("finds in a page", KIND_COLOR["find"]))):
+    vals = [styles["base"][tool], styles["trained"][tool], teacher_style[tool]]
+    ax.bar(np.arange(3) + (j - 1) * 0.26, vals, width=0.24, color=c, label=tool)
+    for i, v in enumerate(vals):
+        ax.text(i + (j - 1) * 0.26, v + 0.015 * tallest, f"{v:.1f}", ha="center", fontsize=8, color=F.INK2)
+ax.set_xticks(range(3), ["base", "trained", "the lessons"])
+ax.set_ylim(0, 1.1 * tallest)
+ax.set_ylabel("calls per question")
+ax.legend(fontsize=8)
+ax.grid(axis="x", visible=False)
+ax = axes[1]
+ENDS = [("answered", "gave an answer", F.C3), ("context cap", "context full", F.C2), ("token cap", "too many tokens", F.C4),
+        ("turn cap", "too many turns", F.C5), ("endless turn", "one turn without an end", F.C8), ("empty turns", "wrote nothing", F.MUTED)]
+ends = {s: Counter(runs_[s][q]["end"].split(":")[0] for q in ids) for s in ("base", "trained")}
+for y, s in ((1, "base"), (0, "trained")):
+    left = 0
+    for key, name, c in ENDS + [(k, k, "#8a8880") for k in sorted(set(ends["base"]) | set(ends["trained"]))
+                                if k not in {e[0] for e in ENDS}]:
+        n = ends[s][key]
+        if n:
+            ax.barh(y, n, left=left, color=c, height=0.5, edgecolor=F.SURF)
+            ax.text(left + n / 2, y, str(n), ha="center", va="center", color="white", fontsize=8.6, weight="bold")
+            left += n
+ax.set_yticks([1, 0], ["base", "trained"])
+ax.set_xlim(0, N)
+ax.set_ylim(-0.9, 1.5)
+ax.set_xlabel("questions, by how they ended")
+ax.grid(False)
+ax.legend([plt.Rectangle((0, 0), 1, 1, color=c) for k, _, c in ENDS if ends["base"][k] + ends["trained"][k]],
+          [n for k, n, _ in ENDS if ends["base"][k] + ends["trained"][k]], ncols=3, fontsize=7.8, loc="lower center")
+finish(fig, "30_style", f"The student opens pages {styles['trained']['pages opened']:.0f} times per question instead "
+                        f"of {styles['base']['pages opened']:.1f}, and gives {ends['trained']['answered']} answers instead "
+                        f"of {ends['base']['answered']}",
+       sub="left: average calls per question, and in the 480 lessons the student saw; right: how the questions ended")
+
+%% md
+**The student took over the teacher's habits, but only part of the way.** It opens or scrolls a page 20 times per question, where it had done so fewer than 3 times, and it
+uses `find`, which it had hardly touched. After a search it opens a page in 17 of 100 cases. Before the training that was 3, and in the lessons it is 63.
+
+What hardly changed is the number of answers. The base model gave 8 and the trained model gives 9. It goes round in circles far less often, but it is still at work when its 100
+turns are over, on 13 questions where it had been 3. The lessons show little of such long searches. They take 15 turns on average, and in many of them the answer is on the first results screen
+(section 21).

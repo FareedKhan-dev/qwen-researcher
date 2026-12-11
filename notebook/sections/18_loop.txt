@@ -1,0 +1,138 @@
+%% md
+## 17 · A loop that need not read a page twice
+
+**Theory.** A language model reads its whole context before it writes one new word. Servers avoid repeating that
+work with a **prefix cache**: if a new request starts with the same tokens as an earlier one, the work for that
+part is reused. In a research session every request starts with everything that came before, so the cache
+should cover almost all of it.
+
+It only works if the tokens really are the same. The usual loop, the paper's included, keeps the conversation
+as messages and renders them into text again each turn. Then the model's own words are cut into tokens a second
+time, sometimes differently, and the cache misses from that point on. Our loop never goes back to text. The prompt
+is a list of token ids that only grows: what the model wrote, exactly as it wrote it, then the tool's result,
+then the start of the next turn.
+
+%% code @source qrkit.template:between_text,TokenPrompt
+# ---- the trap: the same characters, cut into tokens in two ways ----
+from qrkit.template import encode, prefix_text
+
+whole = encode("<think>\n\n</think>")
+in_two = encode("<think>\n") + encode("\n</think>")
+print(f"  rendered as one text      : {whole}")
+print(f"  written by us, then model : {in_two}")
+print(f"  the same characters, and {'the same' if whole == in_two else 'different'} tokens")
+print(f"\n  two newlines together are the token {encode(chr(10) * 2)}, one newline is {encode(chr(10))}")
+
+%% md
+**One pair of newlines is enough to lose the cache.** When the model thinks nothing, the template writes both
+newlines as a single token, but at test time the first newline came from us and the second from the model. The
+text is identical and the tokens are not.
+
+That trap also matters for training. If the training data were cut into tokens as whole rendered texts, the
+student would learn from cuts it never meets in the test. So one function builds both. The next cell takes real
+training conversations and checks two things: the pieces add up to the template's own text, and feeding
+the teacher's turns through the test loop's prompt gives exactly the training tokens.
+
+%% code
+# ---- training tokens and test-time tokens, compared on real conversations ----
+from qrkit import convert
+
+print(f"  {'trajectory':<16}{'turns':>6}{'tokens':>9}{'same text as the template':>28}{'same tokens as the test loop':>31}")
+print("  " + "-" * 90)
+for key in selection["train_order"][:6]:
+    conv = convert.harmony_to_qwen(released.read_row(*key))
+    seq = template.build_sequence(conv)
+    prompt = template.TokenPrompt(conv)  # the test loop's prompt, fed with the teacher's turns
+    for j, m in enumerate(conv[2:], start=2):
+        if m["role"] == "assistant":
+            final_turn = not m.get("tool_calls")
+            prompt.add_generation(encode(template.generation_text(m)), template.IM_END if final_turn else None)
+        else:
+            prompt.add_result(m["content"])
+    same_text = seq["text"] == template.render(conv)
+    same_ids = prompt.ids == seq["ids"][:len(prompt.ids)]
+    turns = sum(m["role"] == "assistant" for m in conv)
+    print(f"  {f'{key[0]}, seed {key[1]}':<16}{turns:>6}{len(seq['ids']):>9,}{str(same_text):>28}{str(same_ids):>31}")
+    assert same_text and same_ids
+
+%% md
+Next, the reader of what the model wrote. A turn is a piece of text, and the parser has to find the call in it.
+It looks only after `</think>`, because a call inside the thinking is still only a plan. It turns the
+arguments back into numbers where the tool expects numbers. And it has to survive text that is almost right.
+
+%% code @source qrkit.agent:parse_turn
+# ---- seven turns, from well formed to hopeless ----
+from qrkit import agent
+
+call = template.call_text("browser.open", {"id": 4, "cursor": 0})
+turns = [("a call after thinking", f"Open the fourth.\n</think>\n\n{call}"),
+         ("an answer", "I have it.\n</think>\n\nExact Answer: kami"),
+         ("a call as JSON", 'Try.\n</think>\n\n<tool_call>\n{"name": "browser.find", "arguments": {"pattern": "kami"}}\n</tool_call>'),
+         ("a call planned inside the thinking", f"I could write {call} now.\n</think>\n\nExact Answer: kami"),
+         ("a call cut off before its end",
+          "Go.\n</think>\n\n<tool_call>\n<function=browser.search>\n<parameter=query>\nkami\n</parameter>"),
+         ("a block that is not a call", "Go.\n</think>\n\n<tool_call>\nsearch for kami\n</tool_call>"),
+         ("thinking that never ends", "Let me think about kami, and then about kami again, and then")]
+print(f"  {'the turn':<38}{'call':<50}{'answer text':<22}")
+print("  " + "-" * 108)
+for what, text in turns:
+    p = agent.parse_turn(text)
+    got = f"{p['calls'][0][0]} {p['calls'][0][1]}" if p["calls"] else "none" + (", one block unreadable" if p["unparsed"] else "")
+    print(f"  {what:<38}{got:<50}{p['content'][:20]:<22}")
+
+%% md
+The loop puts the pieces together. Each turn asks the model to continue the prompt, runs the first call, appends
+the result, and repeats. An episode ends in one of a few ways, and each is recorded: the model answers, or it
+runs into a limit on turns, context or tokens, or it produces a turn with nothing in it twice in a row. None
+of the limits depends on how busy the server is, so the questions that happen to run beside a question cannot change what it is allowed.
+
+%% code @source qrkit.agent:run_episode
+# ---- the loop driven by a script instead of a model: three endings ----
+def scripted(*texts):
+    """A stand-in for the model that writes the given turns, one after another."""
+    left = [encode(t) for t in texts]
+
+    def generate(prompt_ids, max_new):
+        ids = left.pop(0) if left else encode("and so on " * 50)
+        cut = len(ids) >= max_new
+        stop = template.TOOL_CALL_END if ids[-1] == template.TOOL_CALL_END else template.IM_END
+        return ids[:max_new], None if cut else stop, "length" if cut else "stop"
+    return generate
+
+
+ask = [{"role": "system", "content": convert.system_prompt()}, {"role": "user", "content": f"Question: {rugby['question']}"}]
+open_call = template.call_text("browser.open", {"id": url})
+find_call = template.call_text("browser.find", {"pattern": "governing body"})
+runs = {
+    "opens, looks inside, answers": ([f"Open it.\n</think>\n\n{open_call}", f"Look.\n</think>\n\n{find_call}",
+                                      "Found.\n</think>\n\nExact Answer: World Rugby"], {}),
+    "says nothing twice": (["\n</think>\n\n", "\n</think>\n\n"], {}),
+    "never stops thinking": ([], {"max_new_tokens": 60}),
+}
+for what, (texts, limits_) in runs.items():
+    res = agent.run_episode(ask, scripted(*texts), Browser(CorpusBackend(teacher_web, NoSearch())), **limits_)
+    kinds_ = [t["kind"] if t["kind"] != "call" else t["name"].split(".")[1] for t in res["turns"]]
+    print(f"  {what:<30} ended by: {res['end']:<14} turns: {', '.join(kinds_):<22} answer: {res['answer'] or 'none'}")
+
+%% code
+# ---- what the cache saves on a real session: one rehearsal question, turn by turn (ids only) ----
+night = RUNS / "vm" / "night1" / "runs_eval"
+session = np.load(night / "base_smoke" / "tokens" / "178.npy")
+starts = [i for i in range(1, len(session)) if session[i - 1] == template.THINK and session[i] == encode("\n")[0]]
+prompt_len = np.array([s + 1 for s in starts])  # tokens the model must have read before each of its turns
+new = np.diff(np.concatenate([[0], prompt_len]))
+print(f"  question 178: {len(prompt_len)} turns, {prompt_len[-1]:,} tokens in the last prompt")
+print(f"  reading every prompt from the start : {prompt_len.sum():>10,} tokens")
+print(f"  reading only what is new each turn  : {new.sum():>10,} tokens")
+factor = prompt_len.sum() / new.sum()
+fig, ax = plt.subplots(figsize=(9.4, 3.0))
+t = np.arange(1, len(prompt_len) + 1)
+ax.bar(t, (prompt_len - new) / 1000, color=F.GRID, label="already read in an earlier turn")
+ax.bar(t, new / 1000, bottom=(prompt_len - new) / 1000, color=F.C2, label="new this turn")
+ax.set_xlabel("turn")
+ax.set_ylabel("prompt tokens (thousands)")
+ax.set_xlim(0.3, len(t) + 0.7)
+ax.legend(loc="upper left")
+ax.grid(axis="x", visible=False)
+finish(fig, "17_reuse", f"Without the cache, this one question would be read {factor:.0f} times over",
+       sub="a real session of the base model, 45 turns long; the orange part is all the server has to read each turn")

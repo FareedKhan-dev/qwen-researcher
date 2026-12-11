@@ -1,0 +1,133 @@
+%% md
+# Part G. Training on one A6000
+
+Part G trains the student once, on one card, in 83 minutes. First we look at what exactly is trained, then at the
+trick that makes a 32,000-token lesson fit in memory, then at the run itself, and at the end we put the result
+back into the model and check that nothing was lost on the way.
+
+## 24 · A small change to a large model
+
+**Theory.** Fine-tuning everything would mean changing 4.2 billion numbers and keeping three more numbers in memory
+for each of them while we do it. **LoRA** leaves the model as it is and learns a small correction beside it. For a
+layer that multiplies by a matrix W, the corrected layer multiplies by W + s·B·A. Here A is a short wide matrix, B
+is a tall narrow one, and s is a fixed scale. If W has 2,560 columns and 9,216 rows, it holds 23.6 million numbers. With 64
+rows in A and 64 columns in B, the correction holds 754 thousand.
+
+B starts at zero, so before the first step the corrected model is exactly the old one. Everything the student
+learns is in A and B, and at the end B·A can be added into W and the model has its old shape again.
+
+%% code
+# ---- a LoRA layer in a dozen lines, taught to copy a change we hide from it ----
+class LoRALinear(torch.nn.Module):
+    """A frozen linear layer plus a learned correction of rank r."""
+
+    def __init__(self, frozen: torch.nn.Linear, r: int, alpha: float):
+        super().__init__()
+        self.frozen, self.scale = frozen.requires_grad_(False), alpha / r
+        self.A = torch.nn.Parameter(torch.randn(r, frozen.in_features) / frozen.in_features ** 0.5)
+        self.B = torch.nn.Parameter(torch.zeros(frozen.out_features, r))
+
+    def forward(self, x):
+        return self.frozen(x) + self.scale * (x @ self.A.T) @ self.B.T
+
+    def merged(self) -> torch.Tensor:
+        return self.frozen.weight + self.scale * self.B @ self.A
+
+
+torch.manual_seed(0)
+old = torch.nn.Linear(96, 160, bias=False)
+hidden_change = 0.5 * torch.randn(160, 3) @ torch.randn(3, 96) / 96 ** 0.5  # what the layer should learn: a change of rank 3
+layer, x = LoRALinear(old, r=8, alpha=16), torch.randn(512, 96)
+target = x @ (old.weight + hidden_change).T
+print(f"  before training, changed by the correction : {(layer(x) - old(x)).abs().max():.1e}")
+opt, curve = torch.optim.AdamW(layer.parameters(), lr=1e-2, weight_decay=0.0), []
+for _ in range(300):
+    loss = torch.nn.functional.mse_loss(layer(x), target)
+    opt.zero_grad()
+    loss.backward()
+    opt.step()
+    curve.append(float(loss.detach()))
+learned = sum(p.numel() for p in layer.parameters() if p.requires_grad)
+print(f"  numbers in the frozen matrix               : {old.weight.numel():,}")
+print(f"  numbers that were trained                  : {learned:,}")
+print(f"  error, first step and last                 : {curve[0]:.3f} and {curve[-1]:.1e}")
+print(f"  merged matrix against the two-part layer   : {(x @ layer.merged().T - layer(x)).abs().max():.1e}")
+assert torch.allclose(x @ layer.merged().T, layer(x), atol=1e-4)
+
+%% md
+**The layer learned the hidden change without touching the old matrix.** Merging the correction afterwards gives the
+same outputs up to rounding. Those two facts are what we rely on for the real model.
+
+The real model has 12 kinds of linear layers, and we put a correction of rank 64 on every one of them, in all 32
+blocks. That includes the gates and projections of the DeltaNet layers, because three quarters of the student's
+memory runs through them.
+
+%% code @source qrkit.student:lora_params
+# ---- what is trained, counted from the config, and counted by the training script on the GPU ----
+VM_RUN = next(p for p in (RUNS / "vm" / "phase_c", RUNS / "vm" / "live")
+              if (p / "runs_chain" / "state.json").exists())  # the complete copy once it is home
+
+
+def train_log(name: str) -> list[dict]:
+    """The events one training run wrote, in order."""
+    return [json.loads(x) for x in (VM_RUN / "runs_train" / name / "log.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
+
+
+lp = lora_params(cfg)
+total_model = sum(r["total"] for r in student.param_table(cfg))
+shapes = {f"{b}.{n}": ab for b, projs in student.linear_shapes(cfg).items() for n, ab in projs.items()}
+blocks = {"full_attention": cfg["layer_types"].count("full_attention"), "linear_attention": cfg["layer_types"].count("linear_attention"),
+          "mlp": len(cfg["layer_types"])}
+print(f"  {'layer':<32}{'in':>7}{'out':>7}{'blocks':>8}{'trained':>13}")
+print("  " + "-" * 67)
+for name, n in lp.items():
+    a, b = shapes[name]
+    print(f"  {name:<32}{a:>7,}{b:>7,}{blocks[name.split('.')[0]]:>8}{n:>13,}")
+print("  " + "-" * 67)
+print(f"  {'all':<54}{sum(lp.values()):>13,}   {sum(lp.values()) / total_model:.1%} of the model's {total_model:,}")
+on_gpu = next(e for e in train_log("smoke_pip") if e["event"] == "model")["trainable"]
+print(f"  {'the training script on the GPU counted':<54}{on_gpu:>13,}")
+assert on_gpu == sum(lp.values())
+
+%% code @source qrkit.student:training_memory
+# ---- memory for one lesson at our limit: the estimate, part by part, and what the card reported ----
+from qrkit.student import GIB
+
+smoke = [e for e in train_log("smoke_pip") if e["event"] == "update"]
+longest = max(e["tokens"] for e in train_log("smoke_pip") if e["event"] == "trajectory")
+parts = training_memory(cfg, longest)
+measured = max(e["peak_gib"] for e in smoke)
+rest = measured - sum(parts.values())
+print(f"  one lesson of {longest:,} tokens")
+for name, gib in parts.items():
+    print(f"    {name:<34}{gib:>7.1f} GiB")
+print(f"    {'counted in advance':<34}{sum(parts.values()):>7.1f} GiB")
+print(f"    {'measured at the peak':<34}{measured:>7.1f} GiB")
+print(f"    {'work inside one layer, the rest':<34}{rest:>7.1f} GiB")
+fig, ax = plt.subplots(figsize=(9.4, 2.2))
+left = 0.0
+for (name, gib), color in zip([*parts.items(), ("work inside one layer", rest)], (F.C1, F.C5, F.C3, F.C4)):
+    ax.barh(0, gib, left=left, color=color, height=0.6, edgecolor=F.SURF, label=name)
+    ax.text(left + gib / 2, 0, f"{gib:.1f}", ha="center", va="center", color="white", fontsize=9, weight="bold")
+    left += gib
+ax.axvline(48, color=F.INK2, lw=1, ls="--")
+ax.text(47.6, 0, "the card", ha="right", va="center", fontsize=8.6, color=F.INK2)
+ax.set_xlim(0, 49)
+ax.set_ylim(-0.4, 0.95)
+ax.legend(ncols=4, loc="upper left", bbox_to_anchor=(-0.01, 1.04), fontsize=8.2, handlelength=1.2, columnspacing=1.3)
+ax.set_yticks([])
+ax.set_xlabel("GiB")
+ax.grid(False)
+finish(fig, "24_memory", f"The longest lessons need {measured:.0f} of the card's 48 GB",
+       sub=f"peak memory while training on lessons of about {round(longest, -2):,} tokens, split into what we can count and the rest")
+
+%% md
+**Three numbers in a hundred are trained, and they are where we expected them.** The count from the config file and
+the count on the GPU agree to the last digit. More than half of the correction sits in the MLPs, because those
+matrices are the largest.
+
+On memory, what we could count in advance is a little over half of the peak. The rest is the work inside one layer:
+while the backward pass is in a layer, all the numbers that layer made on the way forward are needed at once. We
+keep only one activation per layer and make the others again when they are needed. This is called **gradient
+checkpointing**, and it trades time for memory. One thing is missing from the bar, and it would not have fitted at
+all. That is the next section.

@@ -1,0 +1,44 @@
+{
+ "winner": "facts",
+ "passes": true,
+ "reader_prompt": "facts",
+ "model": "base",
+ "scores": {
+  "facts": {
+   "n": {
+    "other": 238,
+    "evidence": 66,
+    "gold": 74
+   },
+   "found": 0.6216,
+   "answer_line": 0.4459,
+   "gold_kept": 0.8919,
+   "evidence_kept": 0.8485,
+   "other_turned_down": 0.895,
+   "other_strong": 0.021,
+   "false_answer": 0.0168,
+   "empty": 0,
+   "seconds": 66.6,
+   "tokens_per_page": 1598,
+   "tokens_per_note": 48
+  },
+  "clues": {
+   "n": {
+    "other": 238,
+    "evidence": 66,
+    "gold": 74
+   },
+   "found": 0.473,
+   "answer_line": 0.2027,
+   "gold_kept": 0.6622,
+   "evidence_kept": 0.6364,
+   "other_turned_down": 0.8824,
+   "other_strong": 0.0084,
+   "false_answer": 0.0042,
+   "empty": 0,
+   "seconds": 77.8,
+   "tokens_per_page": 1620,
+   "tokens_per_note": 81
+  }
+ }
+}

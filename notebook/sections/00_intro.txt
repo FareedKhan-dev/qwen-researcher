@@ -1,0 +1,58 @@
+%% md
+# Building a 4B Qwen Model Into a Deep Research Agent on One GPU
+### We follow OpenResearcher's recipe with a student small enough for a single card: rebuild the teacher's browser, turn its recorded research into lessons, train for 83 minutes, and test before and after on questions nobody trained on. Then we change the harness instead of the model, and the untrained student comes close to a 30B research agent
+
+**The core idea.** A deep research agent answers a hard question the way a person would. It searches, opens a page, reads, searches
+again, and stops when it can name the answer. Teaching a model to do this is expensive, because it has to practise on the
+live web, where every search costs money and no page stays the same. OpenResearcher
+([arXiv 2603.20278](https://arxiv.org/abs/2603.20278)) moves the whole school indoors. A large teacher works through thousands of questions
+inside a fixed library, with three browser tools, and every step it takes is written down. A smaller model is then
+trained on those records. The paper did it with a 30B student and a room full of GPUs. We ask what the same recipe does
+for a student of 4B parameters on one card.
+
+**What we build.** Every part of the recipe, in plain Python, one piece at a time:
+
+- **The browser.** Search, open and find over a closed web of 100,195 pages, rebuilt and compared page by page with what the paper's models saw.
+- **The agent loop.** It works on tokens, so a long conversation only grows and the server can reuse what it has read, and it runs eight questions at a time on one 48 GB card.
+- **The lessons.** 12,204 released trajectories, translated into Qwen's format, passed through nine filters and searched for anything from the test.
+- **The training.** LoRA on Qwen3.5-4B, a model that mixes recurrent layers with attention, on lessons of up to 32,768 tokens.
+- **The test.** BrowseComp-Plus, the same questions before and after, graded by a Qwen judge that we first compared with the paper's judge.
+- **The other half of the recipe.** A Qwen teacher that writes new lessons on a laptop.
+- **A second harness.** The same model reads every page it is shown, in a context of its own, and searches from its notes. It is tested on 179 fresh questions against OpenResearcher-30B's own answers.
+
+**How we work.** Every model call goes through one client that caches it, prices it and stops at a hard budget: one rented
+A6000, at first for eight hours and later for 14.35, 550 credits for the Qwen models and $20 for Claude. We wrote our predictions down and hashed the file before the first scored
+question. When the plan met the machine and had to change, we hashed the change too. Every result of ours below was printed by this notebook, from its own work
+or from the records of the scripts beside it. Numbers from other people carry their source. The paid calls are cached, so running it again costs nothing.
+
+**What is deliberately NOT claimed.** A more accurate model through training. On the 34 questions that our hours allowed, the student was right 7 times before the training and 8 times after it, and a test of that size cannot
+show a small gain. What did change is how the student works, and Part H measures that. The second harness of Part J does more with no training at all. On 179 fresh questions the untrained model is right on 91 and OpenResearcher-30B on
+99. Whether the two are level stays open: on the 121 questions of the last test, the sealed bar of 0.8 of the 30B model's accuracy was not shown. This is also not the paper's result at a smaller size. The paper's student has 30B parameters and learned from about 55,000 trajectories, and ours learned
+from 480. And we do not release the trained weights, because the questions behind the lessons come under a licence that rules out commercial use.
+
+%% md
+**What you will learn**
+
+- How to read a paper against its own code, data and logs, and what to do when the numbers disagree.
+- How a model that mixes recurrent layers with attention stores a long conversation, and why that decides how many questions fit on a card.
+- How to rebuild a tool environment so closely that a model trained on someone else's records feels at home in it.
+- How to turn recorded research into training data: the format, the filters, the loss that counts only the student's own words, and the search for leaks from the test.
+- How to train on 32,768-token lessons with 48 GB, and how to be sure that the model you serve is the model you trained.
+- How to test a small change fairly with few questions: sealed predictions, paired statistics, and a plain statement of what the test could not have seen.
+- How to raise accuracy without training: measure where the questions are lost, then change what the model reads.
+
+**Contents**
+
+| Part | Sections |
+|---|---|
+| A. Ground work | 0 Setup · 1 One client, one cache, one ledger · 2 The rules and the sealed predictions |
+| B. The paper, read closely | 3 Deep research and its benchmark · 4 The offline pipeline · 5 Three browser tools · 6 Their results, recomputed · 7 Where the numbers disagree |
+| C. The teacher's trajectories | 8 One trajectory · 9 Length and make-up · 10 Answers and broken rows · 11 Two tries at a question |
+| D. The student, Qwen3.5-4B | 12 Layer by layer · 13 The memory a conversation costs · 14 What the model reads |
+| E. The environment | 15 The search engine · 16 Search, open and find · 17 The loop · 18 A rehearsal · 19 Serving on one card |
+| F. Data for the student | 20 From one format to the other · 21 Nine filters · 22 Nothing from the exam · 23 The sealed order |
+| G. Training on one A6000 | 24 LoRA · 25 Grading only the words that count · 26 The run · 27 Back into one model |
+| H. Results | 28 The judges · 29 Before and after · 30 How it works now · 31 Confidence · 32 Where questions are lost · 33 Other choices · 34 The predictions |
+| I. The other half of the recipe | 35 A library for a laptop · 36 Qwen writes the lessons · 37 One question, two teachers |
+| J. A second harness | 38 Where the first harness lost its questions · 39 A model that reads every page · 40 The last step, by a rule · 41 Fresh questions against the 30B model · 42 Where the fresh answers are lost |
+| K. Closing | 43 What is claimed, and what is not · 44 Cost and bugs · 45 Reproducing this |

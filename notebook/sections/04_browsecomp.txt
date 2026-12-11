@@ -1,0 +1,72 @@
+%% md
+# Part B. The paper, read closely
+
+Part B takes OpenResearcher ([arXiv 2603.20278](https://arxiv.org/abs/2603.20278)) apart before we rebuild
+half of it. We read the paper's source, its project pages, its released data and its code, and we recompute
+what can be recomputed. By its end you will know which of its findings shape our build, and which of its
+numbers disagree with each other.
+
+## 3 · Deep research agents, and a benchmark with a closed web
+
+**Theory.** Some questions cannot be answered from one page. "Which of these authors also taught at the
+university where the other one studied?" needs a chain of lookups, and the next query depends on what the last
+page said. A **deep research agent** is a language model that runs such a chain by itself: it searches, opens a
+page, looks inside it, thinks, and searches again, until it can support an answer.
+
+Testing such an agent on the live web has a flaw. The web changes, so the same agent scores differently next
+month, and nobody can say whether a wrong answer came from bad reasoning or from a page that had moved.
+**BrowseComp-Plus** removes the flaw by closing the web. It keeps 830 hard questions together with a fixed set
+of 100,195 pages, and people checked which pages support each answer. **Evidence pages** hold a fact on the way
+to the answer, and **gold pages** hold the answer itself. A search engine over those pages always returns the
+same thing for the same query, and for every question we can tell whether the agent ever opened the right page.
+
+%% code
+# ---- the recipe under test, as the paper describes it (its Figure 2, redrawn) ----
+pipe = {
+    "q": (1.15, 3.35, "6,102 questions\n(MiroVerse)", "data"),
+    "boot": (3.6, 3.35, "one round of live\nsearch per question", "step"),
+    "corpus": (6.05, 3.35, "15M web pages +\n10K gold pages", "data"),
+    "index": (8.5, 3.35, "a dense index\n(Qwen3-Embedding-8B)", "code"),
+    "teacher": (8.5, 1.85, "teacher, GPT-OSS-120B:\nsearch, open, find", "llm"),
+    "traj": (6.05, 1.85, "97,632 trajectories,\n16 per question", "data"),
+    "sft": (3.6, 1.85, "fine-tune a student\non the correct ones", "student"),
+    "test": (1.15, 1.85, "BrowseComp-Plus:\n20.8 to 54.8", "output"),
+}
+edges = [("q", "boot", None), ("boot", "corpus", "gold pages"), ("corpus", "index", None), ("index", "teacher", "a closed web"),
+         ("teacher", "traj", None), ("traj", "sft", "about 55K"), ("sft", "test", None)]
+draw_flow(pipe, edges, "03_pipeline", "OpenResearcher touches the live web once, then everything runs offline",
+          sub="the live web only seeds the corpus with pages that support the answers; the teacher never searches it",
+          size=(9.9, 3.85))
+
+%% code
+# ---- the benchmark's shape: pages per question, and how long its pages are ----
+import pyarrow.compute as pc
+
+from qrkit.browser.backend import Corpus, parse_page
+
+corpus = Corpus(sorted((config.RAW / "bcplus_corpus" / "data").glob("*.parquet")))
+chars = pc.utf8_length(corpus.table.column("text")).to_numpy()
+some = random.Random(SEED).sample(list(corpus.row_of), 2000)
+titled = sum(parse_page(d, corpus.text(d) or "")[0] != f"Doc {d}" for d in some) / len(some)
+print(f"  {len(corpus):,} pages, {chars.sum() / 1e9:.2f} billion characters")
+print(f"  characters per page: median {np.median(chars):,.0f}, 90th percentile {np.percentile(chars, 90):,.0f}, longest {chars.max():,.0f}")
+print(f"  pages with a title : {titled:.1%} of 2,000 drawn at random")
+fig, axes = plt.subplots(1, 2, figsize=(10.2, 3.3))
+bins = np.arange(0.5, 14.5)
+axes[0].hist([shape["evidence"], shape["gold"]], bins=bins, color=[F.C1, F.C4], label=["evidence pages", "gold pages"])
+axes[0].set_xlabel("pages per question")
+axes[0].set_ylabel("questions")
+axes[0].legend()
+axes[1].hist(np.log10(np.clip(chars, 1, None)), bins=60, color=F.C3)
+axes[1].set_xticks([2, 3, 4, 5, 6, 7], ["100", "1K", "10K", "100K", "1M", "10M"])
+axes[1].set_xlabel("characters per page (log scale)")
+axes[1].set_ylabel("pages")
+ev = sum(shape["evidence"]) / shape["questions"]
+finish(fig, "03_bcplus_shape", f"A question needs {ev:.1f} evidence pages on average, out of {len(corpus):,}",
+       sub="left, pages that people verified for each of the 830 questions; right, the length of every page in the corpus")
+
+%% md
+**One answer rests on about six pages, and some of those pages are enormous.** Half the corpus is longer than
+10,000 characters, which is more than one browser view shows, and the longest page runs to almost ten million.
+So finding the right page is only half the work. The agent also has to find the right lines inside it, and the
+paper's third tool exists for exactly that.

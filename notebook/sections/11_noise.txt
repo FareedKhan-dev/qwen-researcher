@@ -1,0 +1,79 @@
+%% md
+## 10 · Answers, and what is wrong with some rows
+
+**Theory.** The release does not say which trajectories are correct. To find out, we have to compare the
+teacher's answer with the gold answer, and two strings can say the same thing in many ways. "Ross-shire" and
+"ross shire" are the same place. `\boxed{Hawthorn}` is a habit from mathematics datasets. "1,200" and "1200"
+are the same number. A normalizer removes such differences, and then a strict rule decides: the prediction must
+equal the gold answer, or be the same number, or contain the gold answer's words in order with at most three
+words extra. The rule labels training data only, so we want it to be right when it says yes, even if it misses
+some correct rows. Section 21 measures how right it is.
+
+%% code @source qrkit.answers:normalize_answer,rule_match
+# ---- the rule on real answers from the release: the first ten trajectories whose answer is short ----
+from qrkit import answers
+
+normalize_answer, rule_match = answers.normalize_answer, answers.rule_match  # the tested versions
+short = both[(both.gold_chars <= 30) & both.exact_answer.notna()].head(10)
+print(f"  {'gold answer':<32}{'the teacher wrote':<44}{'normalized the same way':<26}rule")
+print("  " + "-" * 110)
+for r in short.itertuples():
+    same = normalize_answer(r.exact_answer) == normalize_answer(r.gold)
+    print(f"  {r.gold[:30]:<32}{r.exact_answer[:42]:<44}{'yes' if same else 'no':<26}"
+          f"{'correct' if rule_match(r.exact_answer, r.gold) else 'not counted'}")
+
+%% code
+# ---- how long the gold answers are, and the other noise, counted ----
+per_q = both.drop_duplicates("qid")
+kinds = json.loads((RUNS / "data" / "malformed_kinds.json").read_text(encoding="utf-8"))
+n_bad = int((both.malformed > 0).sum())
+facts = [("questions", len(per_q)), ("  gold answer over 60 characters", int((per_q.gold_chars > 60).sum())),
+         ("  gold answer inside \\boxed{}", int(per_q.boxed.sum())), ("  asks about an attached file", int(per_q.attached_file.sum())),
+         ("trajectories", len(both)), ("  no 'Exact Answer' line", int(both.exact_answer.isna().sum())),
+         ("  a call the browser never ran", n_bad)]
+for what, count in facts:
+    base = len(per_q) if "gold" in what or "file" in what or what == "questions" else len(both)
+    print(f"  {what:<36}{count:>8,}{'' if what in ('questions', 'trajectories') else f'{count / base:>9.1%}'}")
+fig, ax = plt.subplots(figsize=(8.8, 3.0))
+bins = np.concatenate([np.arange(0, 201, 5), [1e9]])
+counts, _ = np.histogram(per_q.gold_chars, bins=bins)
+centres = np.arange(2.5, 203, 5)
+ax.bar(centres[:-1], counts[:-1], width=4.4, color=[F.C3 if c <= 60 else F.C8 for c in centres[:-1]])
+ax.bar(centres[-1] + 6, counts[-1], width=9, color=F.C8)
+ax.text(centres[-1] + 6, counts[-1] + 25, "longer", ha="center", fontsize=8, color=F.INK2)
+ax.axvline(60, color=F.INK2, lw=1, ls="--")
+ax.text(62, counts.max() * 0.9, "we keep answers up to 60 characters", fontsize=8.4, color=F.INK2)
+ax.set_ylim(0, counts.max() * 1.12)
+ax.set_xlabel("characters in the gold answer")
+ax.set_ylabel("questions")
+long_share = (per_q.gold_chars > 60).mean()
+finish(fig, "10_gold_length", f"{100 * long_share:.0f}% of the gold answers are too long to check with a rule",
+       sub="one bar per five characters; the paper describes its answers as normalized to a concise, verifiable form")
+
+%% md
+Two in five gold answers are sentences or lists, which is the disagreement we promised to measure in section 7.
+A rule cannot grade a sentence, so those questions leave our training pool.
+
+The last line is the more interesting one. In one trajectory in eight, the teacher garbled the header of a
+call: the tool's name landed in the wrong field, and the browser never ran it. The paper says malformed calls
+were filtered out. Here is what happened next in one of them.
+
+%% code
+# ---- a call the browser never ran, and what the teacher wrote in its place ----
+print(f"  {'what the garbled message looks like':<46}{'trajectories':>13}{'messages':>10}{'a page came back':>18}")
+print("  " + "-" * 88)
+for k, v in kinds["kinds"].items():
+    print(f"  {k:<46}{v['rows']:>13,}{v['messages']:>10,}{v['followed_by_a_result']:>18}")
+bad = released.read_row(45, 42)
+i = released.malformed(bad)[0][0]
+print(f"\n  question 45, seed 42, messages {i - 1} to {i + 2}")
+for k in range(i - 1, i + 3):
+    m = bad["messages"][k]
+    text = " ".join(released.text_of(m).split())
+    print(textwrap.fill(text[:230], width=96, initial_indent=f"    {m['role']:<10}", subsequent_indent=" " * 14))
+
+%% md
+**Here no page came back, and the teacher wrote one itself.** It asked to open result 9, the call went nowhere, and
+the next message begins with "[77] Doc 11170407", an imitation of the header a real page would have had. In
+this case it noticed. A student trained on such rows would learn that after a call, it may write the result.
+That is the one habit a research agent must never have, so every one of these trajectories is dropped.

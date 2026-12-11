@@ -1,0 +1,137 @@
+%% md
+# Part D. The student, Qwen3.5-4B
+
+Part D looks inside the model we train. Qwen3.5-4B was released in February 2026 under Apache-2.0, and it is
+not a plain transformer: three layers out of four replace attention with a memory of fixed size. That choice
+decides what a long research session costs, and it is the reason our card can hold several conversations of
+100,000 tokens at once. By the end of this part you will know what those layers keep, how much memory
+a conversation takes, and what a tool call looks like to the model.
+
+## 12 · Layer by layer
+
+**Theory.** In ordinary **attention**, every token leaves behind a key and a value, and every later token
+compares its query with all of them. Nothing is forgotten, and the pile grows with every token.
+
+**Gated DeltaNet** keeps something else: one matrix per head, whose size never changes. Think of it as a
+notebook with a fixed number of lines. When a token arrives with a key $k$ and a value $v$, the layer does three things.
+
+1. It fades the whole notebook a little: $S \leftarrow \gamma S$.
+2. It reads what the notebook already says for that key: $m = S^\top k$.
+3. It writes only the **difference** between the new value and the old one: $S \leftarrow S + \beta\, k\,(v - m)^\top$.
+
+The third step is the **delta rule**. Without it, a second value written under the same key would be added to
+the first. With it, the second value replaces the first. The fading $\gamma$ and the write strength $\beta$
+are computed from each token, so the layer learns when to forget and when to write.
+
+%% code @source qrkit.student:text_config,linear_shapes,param_table
+# ---- the stack of layers, and where the parameters are ----
+from qrkit import student
+from qrkit.student import CONFIG, small_params
+
+cfg = text_config()
+print(f"  {'part':<36}{'layers':>7}{'per layer':>14}{'total':>16}")
+print("  " + "-" * 73)
+table = param_table(cfg)
+for r in table:
+    print(f"  {r['part']:<36}{r['layers']:>7}{r['per_layer']:>14,}{r['total']:>16,}")
+total = sum(r["total"] for r in table)
+print(f"  {'the language model':<36}{'':>7}{'':>14}{total:>16,}")
+fig, ax = plt.subplots(figsize=(10.4, 1.5))
+for i, kind in enumerate(cfg["layer_types"]):
+    full = kind == "full_attention"
+    ax.add_patch(plt.Rectangle((i, 0), 0.86, 1, color=F.C2 if full else F.C7))
+    ax.text(i + 0.43, 0.5, str(i + 1), ha="center", va="center", fontsize=7.6, color="white")
+ax.set_xlim(-0.2, 32.2)
+ax.set_ylim(-0.75, 1.1)
+ax.axis("off")
+ax.text(0, -0.5, "Gated DeltaNet: a memory of fixed size", color=F.C7, fontsize=8.6)
+ax.text(14, -0.5, "attention: every token is kept", color=F.C2, fontsize=8.6)
+n_full = cfg["layer_types"].count("full_attention")
+finish(fig, "12_layers", f"{len(cfg['layer_types']) - n_full} of the 32 layers keep a fixed memory, and every fourth one keeps everything",
+       sub=f"Qwen3.5-4B from the first layer to the last; {total / 1e9:.2f} billion parameters, counted from its config file")
+
+%% md
+The delta rule is short enough to write out. The next cell does that, checks our version against the one in the
+transformers library, and then shows what it is for: overwriting a fact.
+
+%% code
+# ---- the gated delta rule in five lines, checked against the library, then asked to change its mind ----
+import torch
+from transformers.models.qwen3_5 import modeling_qwen3_5 as qwen_code
+
+
+def delta_step(S, k, v, beta=1.0, gamma=1.0):
+    """One token written into the state S (keys by values): fade, read, write the difference."""
+    S = gamma * S
+    read = S.T @ k
+    return S + beta * torch.outer(k, v - read)
+
+
+torch.manual_seed(SEED)
+T, d = 12, 16
+K, V = torch.nn.functional.normalize(torch.randn(T, d), dim=-1), torch.randn(T, d)
+beta, log_gamma = torch.rand(T), -torch.rand(T)
+S = torch.zeros(d, d)
+for t in range(T):
+    S = delta_step(S, K[t], V[t], beta[t], torch.exp(log_gamma[t]))
+shape4 = lambda x: x[None, :, None, :]  # batch, tokens, heads, size
+_, S_lib = qwen_code.torch_recurrent_gated_delta_rule(shape4(K), shape4(K), shape4(V), g=log_gamma[None, :, None],
+                                                      beta=beta[None, :, None], output_final_state=True)
+gap = (S - S_lib[0, 0]).abs().max().item()
+print(f"  12 random tokens, our state against the library's: largest difference {gap:.1e}")
+assert gap < 1e-5
+
+capital, city_a, city_b = K[0], V[0], V[1]
+plain = torch.outer(capital, city_a) + torch.outer(capital, city_b)  # linear attention simply adds
+delta = delta_step(delta_step(torch.zeros(d, d), capital, city_a), capital, city_b)
+near = lambda S, v: torch.nn.functional.cosine_similarity(S.T @ capital, v, dim=0).item()
+print(f"\n  the same key written twice, first with city A, then with city B")
+print(f"  {'what the memory returns':<30}{'like A':>9}{'like B':>9}")
+print(f"  {'adding (linear attention)':<30}{near(plain, city_a):>9.2f}{near(plain, city_b):>9.2f}")
+print(f"  {'the delta rule':<30}{near(delta, city_a):>9.2f}{near(delta, city_b):>9.2f}")
+
+%% code
+# ---- a memory of fixed size, filled past its room: write 384 random pairs, then read every one back ----
+d, n_pairs, repeats = cfg["linear_key_head_dim"], 384, 20
+gen = torch.Generator().manual_seed(SEED)
+cosine = torch.nn.functional.cosine_similarity
+by_age = {"adding": torch.zeros(n_pairs), "the delta rule": torch.zeros(n_pairs)}
+for _ in range(repeats):
+    K = torch.nn.functional.normalize(torch.randn(n_pairs, d, generator=gen), dim=-1)
+    V = torch.randn(n_pairs, d, generator=gen)
+    S = torch.zeros(d, d)
+    for k, v in zip(K, V):
+        S = delta_step(S, k, v)
+    by_age["adding"] += cosine(K @ (K.T @ V), V, dim=-1) / repeats
+    by_age["the delta rule"] += cosine(K @ S, V, dim=-1) / repeats
+print(f"  {'written':<24}{'adding':>9}{'the delta rule':>17}")
+print("  " + "-" * 50)
+for what, part in (("the last 16 pairs", slice(-16, None)), ("pairs 129 to 144 back", slice(-144, -128)),
+                   ("the first 16 pairs", slice(0, 16)),
+                   ("all 384", slice(None))):
+    print(f"  {what:<24}{by_age['adding'][part].mean():>9.2f}{by_age['the delta rule'][part].mean():>17.2f}")
+fig, ax = plt.subplots(figsize=(8.2, 3.1))
+age = np.arange(n_pairs)[::-1]
+for (name, v), color, at, dy in zip(by_age.items(), (F.MUTED, F.C7), (300, 40), (0.07, 0.05)):
+    smooth = np.convolve(v.numpy(), np.ones(9) / 9, mode="same")[5:-5]
+    ax.plot(age[5:-5], smooth, color=color, lw=2.2)
+    ax.text(at, float(v[n_pairs - 1 - at]) + dy, name, fontsize=8.8, color=F.INK2)
+ax.axvline(d, color=F.INK2, lw=1, ls="--")
+ax.text(d + 4, 0.93, f"older than the {d} keys one head has room for", fontsize=8.2, color=F.INK2)
+ax.set_xlabel("pairs written since this one")
+ax.set_ylabel("similarity of what is read back")
+ax.set_ylim(0, 1.04)
+ax.set_xlim(0, n_pairs)
+finish(fig, "12_capacity", "A full memory keeps its newest facts sharp and lets the oldest go",
+       sub=f"one head of {d} by {d} numbers, {n_pairs} random keys and values, average of {repeats} repeats; 1 is perfect recall")
+
+%% md
+**The delta rule replaces, and that makes room for the new by dropping the old.** Written twice under the same
+key, adding returns a blend of both cities, and the delta rule returns the second one alone. Filled past its
+room, adding keeps a blur of everything, while the delta rule remembers the last few dozen facts well and the
+first ones hardly at all.
+
+That is a good memory for the page in front of the model and a poor one for a name it read 40 pages ago. Here
+$\gamma$ was fixed at 1, and a trained layer learns what to fade and what to keep, but the space is the same. So
+Qwen mixes the two kinds of layer: three that summarize cheaply, then one that can still look up an exact line
+from the start of the session.

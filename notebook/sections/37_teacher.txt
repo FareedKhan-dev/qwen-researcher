@@ -1,0 +1,113 @@
+%% md
+## 36 · Qwen writes the lessons
+
+**Theory.** The loop is the one the student runs, with one difference. Our student speaks in tokens, because we control its
+server. A hosted model speaks in messages: we send the conversation and the list of tools, and it answers with a thought
+and a call, or with a thought and an answer. Everything else is the same: the system prompt, the three browser tools,
+one call per turn, and the rule that a turn without a call is the end.
+
+The teacher is Qwen3.8-Flash-Next with its thinking switched on. It gets the 20 questions that were set aside in section
+23, one try each, at most 50 turns. Beside it we put GPT-OSS-120B's two released tries on the same questions.
+
+%% code @source qrkit.teacher:run_chat_episode
+# ---- 20 questions, two teachers ----
+from qrkit import teacher
+from qrkit.teacher import FROM_API, TO_API, api_tools
+
+qwen_t = [json.loads(x) for x in (RUNS / "teacher" / "run2" / "qwen.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
+qwen_t.sort(key=lambda r: r["qid"])
+marks = {(r["who"], r["qid"]): r for r in json.loads((RUNS / "teacher" / "run2" / "graded.json").read_text(encoding="utf-8"))["rows"]}
+ok = lambda who, qid: bool(marks[who, qid]["qwen"])  # noqa: E731
+oss = stats_df.set_index(["qid", "seed"])
+print(f"  {'':>8}   Qwen3.8-Flash-Next{'':<22}GPT-OSS-120B, two tries")
+print(f"  {'question':>8}   {'searches':>8}{'opens':>7}{'finds':>7}{'answer':>9}{'':<9}{'calls':>7}{'answer':>9}{'calls':>9}{'answer':>9}")
+print("  " + "-" * 86)
+for r in qwen_t:
+    c, q = r["calls"], r["qid"]
+    cells_ = "".join(f"{int(oss.loc[(q, s)].calls):>{w}}{'right' if ok(f'gptoss{s}', q) else 'wrong':>9}" for s, w in ((42, 7), (43, 9)))
+    print(f"  {q:>8}   {c.get('search', 0):>8}{c.get('open', 0):>7}{c.get('find', 0):>7}"
+          f"{('right' if ok('qwen', q) else 'wrong') if r['end'] == 'answered' else 'none':>9}{'':<9}{cells_}")
+solved = sum(ok("qwen", r["qid"]) for r in qwen_t)
+solved_oss = sum(ok(f"gptoss{s}", r["qid"]) for s in (42, 43) for r in qwen_t)
+asked_n = sum(r["requests"] for r in qwen_t)
+print(f"\n  right: Qwen {solved} of {len(qwen_t)}, GPT-OSS-120B {solved_oss} of {2 * len(qwen_t)}")
+
+
+def lost_openings(messages: list[dict]) -> np.ndarray:
+    """Openings in one conversation: all, failed on an address, those on Wikipedia, failed on a number."""
+    out = np.zeros(4, dtype=int)
+    for (name, args), page in zip(convert.calls_of(messages), [m["content"] for m in messages if m["role"] == "tool"]):
+        if name.endswith("open"):
+            failed, asked = page.startswith(("Error", "An unexpected", "Invalid")), args.get("id")
+            out += (1, failed and isinstance(asked, str), failed and "wikipedia.org" in str(asked), failed and isinstance(asked, int))
+    return out
+
+
+o_all, o_url, o_wiki, o_num = sum(lost_openings(r["messages"]) for r in qwen_t)
+print(f"  pages Qwen asked to open: {o_all}. {o_url} failed on an address, {o_wiki} of them on Wikipedia, and {o_num} on a link number")
+print(f"  Qwen used {asked_n} requests, {asked_n * config.QWEN_PRICE[config.QFLASH]:.1f} credits, and "
+      f"wrote {sum(r['generated_tokens'] for r in qwen_t):,} tokens")
+
+%% code
+# ---- the filters of Part F, applied to the new trajectories without a change ----
+from qrkit import contamination, filters
+
+bc_answers_, bc_urls_ = contamination.bcplus_targets(bcplus.load())
+made = []
+for r in qwen_t:
+    done_ = r["end"] == "answered"
+    built = template.build_sequence(r["messages"]) if done_ else None
+    scan = contamination.answer_scan(built["text"], bc_answers_, bc_urls_) if built else {"answers": 0, "urls": 0}
+    gold_ = answers.strip_boxed(r["gold"])
+    made.append({"qid": r["qid"], "seed": 0, "converted": done_, "exact_answer": released.exact_answer(r["answer"]), "attached_file": False,
+                 "gold_chars": len(gold_), "correct": r["rule"], "tool_errors": sum(bool(t_.get("error")) for t_ in r["turns"]),
+                 "tokens": built["tokens"] if built else None, "answer_seen_at": filters.answer_seen_at(r["messages"], gold_),
+                 "bc_answers": scan["answers"], "bc_urls": scan["urls"]})
+kept_q, funnel_q = filters.apply_filters(made)
+for f_, name in zip(funnel_q, ["trajectories written", "ended with an answer", *labels[2:]]):
+    print(f"  {name:<28}{f_['rows']:>4}")
+paid_t = asked_n * config.QWEN_PRICE[config.QFLASH]
+price_each = paid_t / max(1, len(kept_q))
+print(f"\n  {len(kept_q)} of {len(qwen_t)} could go into the training order as they are, at {price_each:.0f} credits each")
+print(f"  the judge calls {solved} answers right, the strict rule {sum(r['rule'] for r in qwen_t)}; by the judge, a right one "
+      f"costs {paid_t / max(1, solved):.0f} credits")
+fig, ax = plt.subplots(figsize=(7.6, 3.1))
+mix = {"Qwen3.8-Flash-Next": [np.mean([r["calls"].get(k, 0) for r in qwen_t]) for k in ("search", "open", "find")],
+       "GPT-OSS-120B": [float(oss.loc[[(r["qid"], s) for r in qwen_t for s in (42, 43)]][k].mean()) for k in ("search", "open", "find")]}
+for j, (tool, c) in enumerate(zip(("search", "open", "find"), KIND_COLOR.values())):
+    vals = [mix[m_][j] for m_ in mix]
+    ax.bar(np.arange(2) + (j - 1) * 0.26, vals, width=0.24, color=c, label=tool)
+    for i, v in enumerate(vals):
+        ax.text(i + (j - 1) * 0.26, v + 0.02 * max(max(mix.values())), f"{v:.1f}", ha="center", fontsize=8.4, color=F.INK2)
+ax.set_xticks(range(2), list(mix))
+ax.set_ylabel("calls per question")
+ax.legend(fontsize=8.4)
+ax.grid(axis="x", visible=False)
+finish(fig, "36_teachers", f"On the same questions Qwen makes {sum(mix['Qwen3.8-Flash-Next']):.0f} calls where GPT-OSS-120B "
+                           f"makes {sum(mix['GPT-OSS-120B']):.0f}",
+       sub="average calls per question by tool; the two searched different libraries, and Qwen had to stop after 50 calls")
+
+%% code
+# ---- the right answers that the strict rule refuses ----
+for r in qwen_t:
+    if ok("qwen", r["qid"]) and not r["rule"]:
+        print(f"  {r['qid']:>5}  gold  {answers.strip_boxed(r['gold'])[:100]}")
+        said_ = answers.strip_boxed(released.exact_answer(r["answer"]) or "").replace("\u2014", "-")
+        print(f"         said  {textwrap.shorten(said_, 118)}")
+
+%% md
+**The Qwen teacher keeps up with the paper's.** It answers 10 of the 20 questions correctly, and GPT-OSS-120B managed 9 on each of its two tries. The
+comparison is loose, because the two searched different libraries and Qwen had to stop after 50 calls. But the loop works with a hosted model and a
+laptop.
+
+Its weak spot is opening pages. Of 128 openings, 57 ask for an address this library does not hold. 41 of those are Wikipedia pages, which the
+model remembers from the real web. Another 16 name a link that is not there. An untitled page is listed as "Doc 5257", and the model takes
+that number for the number of the link.
+
+In our first run the openings went much worse, and that was our mistake. The model sends a link's number as text, our loop passed the text on, and the
+browser went looking for a page with the address "3". None of its 49 numbered links opened. Nothing stopped, no error reached us, and the
+teacher still solved 8 questions. We found it because we asked why so many openings failed, fixed the loop, and ran the 20 questions again.
+
+**The filters cost more than the teacher.** The judge accepts ten answers and the strict rule three. Qwen likes to explain itself in the answer line:
+"December 10, 1817 (Mississippi became the 20th U.S. state)" is right, and the rule allows only three words beyond the gold answer. Two lessons are left at
+the end, at 62 credits each. With the judge in place of the rule, a right answer costs 12.

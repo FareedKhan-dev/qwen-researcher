@@ -1,0 +1,77 @@
+%% md
+## 25 · Grading only the words that count
+
+**Theory.** To grade one token, the model gives a score to every entry of its vocabulary, and this model has 248,320 of
+them. These scores are called **logits**. A training step normally makes them for every position and then ignores the ones it does not need.
+For a lesson of 32,768 tokens that is a table of 8 billion numbers, and the backward pass needs a second table of
+the same size.
+
+But the mask of section 23 says that only one token in seven is graded. So we first pick out the positions that count and make
+logits for those alone. And we do it 2,048 positions at a time, throwing each block of scores away and making it
+again when the backward pass asks for it. The loss is the same sum, only added up in pieces.
+
+%% code @source vm.train_lora:CHUNK,selective_loss
+# ---- the same loss and the same gradient, on a model small enough for the laptop ----
+import numpy as np
+from torch.utils.checkpoint import checkpoint
+from transformers import AutoConfig, Qwen3_5ForCausalLM
+
+tiny = AutoConfig.from_pretrained(str(RUNS.parent / "data" / "raw" / "qwen35_4b_tok")).text_config
+tiny.update({"vocab_size": 300, "hidden_size": 32, "intermediate_size": 64, "num_hidden_layers": 2,
+             "layer_types": ["linear_attention", "full_attention"], "num_attention_heads": 2, "num_key_value_heads": 1,
+             "head_dim": 16, "linear_num_value_heads": 2, "linear_num_key_heads": 2, "linear_key_head_dim": 8,
+             "linear_value_head_dim": 8, "tie_word_embeddings": True})
+torch.manual_seed(0)
+toy = Qwen3_5ForCausalLM(tiny).float().eval()
+rng = np.random.default_rng(0)
+toy_ids, toy_mask = rng.integers(0, 300, 400), (rng.random(400) < 0.14).astype(np.uint8)
+
+picked, n = selective_loss(toy.model, toy.get_input_embeddings().weight, toy_ids, toy_mask, torch, checkpoint, device="cpu", chunk=16)
+picked.backward()
+g_picked = {k: p.grad.clone() for k, p in toy.named_parameters() if p.grad is not None}
+toy.zero_grad()
+next_ids = torch.as_tensor(np.where(toy_mask == 1, toy_ids, -100))[1:]
+everywhere = torch.nn.functional.cross_entropy(toy(input_ids=torch.as_tensor(toy_ids)[None]).logits[0, :-1].float(), next_ids,
+                                               reduction="sum", ignore_index=-100)
+everywhere.backward()
+gap = max((g_picked[k] - p.grad).abs().max().item() for k, p in toy.named_parameters() if p.grad is not None)
+print(f"  graded positions                 {n} of {len(toy_ids)}")
+print(f"  loss, logits everywhere          {float(everywhere.detach()):.4f}")
+print(f"  loss, only where it counts       {float(picked.detach()):.4f}")
+print(f"  largest difference in a gradient {gap:.1e}")
+assert torch.allclose(picked, everywhere, rtol=1e-5) and gap < 1e-4
+
+%% code
+# ---- what it saves on the real model ----
+from qrkit.student import logits_gib
+
+graded_share = tr_mask.sum() / len(tr_mask)
+print(f"  {'tokens in the lesson':>22}{'all positions':>16}{'graded only':>14}{'one block':>12}")
+print("  " + "-" * 64)
+for t in (4_096, 8_192, 16_384, 32_768):
+    print(f"  {t:>22,}{2 * logits_gib(cfg, t):>12.1f} GiB{2 * logits_gib(cfg, round(t * graded_share)):>10.1f} "
+          f"GiB{2 * logits_gib(cfg, min(2048, round(t * graded_share))):>8.1f} GiB")
+fig, ax = plt.subplots(figsize=(8.6, 3.2))
+ts = np.linspace(500, 32_768, 200)
+for f, color, name in ((lambda t: t, F.C8, "logits for every position"), (lambda t: t * graded_share, F.C4, "for the graded positions"),
+                       (lambda t: min(2048, t * graded_share), F.C3, "in blocks of 2,048, as we do it")):
+    ax.plot(ts / 1000, [2 * logits_gib(cfg, f(t)) for t in ts], color=color, lw=2.2, label=name)
+ax.legend(loc="upper left", bbox_to_anchor=(0.01, 0.72), fontsize=8.6)
+ax.axhline(48, color=F.INK2, lw=1, ls="--")
+ax.text(0.6, 49, "the whole card", fontsize=8.2, color=F.INK2)
+ax.set_ylim(0, 66)
+ax.set_xlim(0, 33)
+ax.set_xlabel("tokens in the lesson (thousands)")
+ax.set_ylabel("GiB for scores and their gradient")
+finish(fig, "25_logits", f"Scoring every position of a full lesson would need {2 * logits_gib(cfg, 32_768):.0f} GiB, more "
+                         f"than the card has",
+       sub="memory for the logits and their gradient in 32-bit numbers, computed from the vocabulary size")
+
+%% md
+**The same number to four decimals, for a sixteenth of the memory.** Scoring every position of a full lesson would take
+61 GiB, and the card has 48. With only the graded positions, in blocks, it stays under 4 GiB for any length. The small
+model shows that nothing is lost: the loss is identical, and no gradient differs by more than 0.000001,
+which is rounding.
+
+This trick fits agent data especially well. In ordinary chat data half of the tokens may be graded. In a research
+trajectory most tokens are pages, so most of the scores would have been thrown away.

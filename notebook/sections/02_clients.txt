@@ -1,0 +1,114 @@
+%% md
+## 1 · One client, one cache, one ledger
+
+**Theory.** Two model APIs take part in this study. **Qwen3.8-27B** is the primary judge of every answer, and
+**Claude Haiku 5.5** grades the same answers again as a second opinion from another model family. They bill in
+different ways. A Qwen call costs a fixed number of credits, whatever its length, and an empty reply is still
+charged. A Claude call costs per token. One small layer hides that difference from the rest of the code. It
+answers from a **cache** when it can, asks a **guard** before anything is sent, and writes every call to a
+**ledger**. The cache key is a hash of the whole request, so a replay gets exactly the answer the run saw.
+
+%% code
+# ---- the path of every model call ----
+call = {
+    "req": (1.05, 2.6, "a request\n(model, text, draw)", "data"),
+    "cache": (3.5, 2.6, "answered before?", "code"),
+    "guard": (5.95, 2.6, "guard: STOP file,\ncap, stage cap", "guard"),
+    "send": (8.4, 2.6, "send it, and retry\na busy server", "llm"),
+    "ledger": (8.4, 0.95, "ledger row:\ncost, tokens, time", "data"),
+    "reply": (3.5, 0.95, "the reply", "output"),
+}
+edges = [("req", "cache", None), ("cache", "reply", "yes, free"), ("cache", "guard", "no"), ("guard", "send", "room left"),
+         ("send", "ledger", None), ("ledger", "reply", "stored in the cache")]
+draw_flow(call, edges, "01_client", "A model call is paid for once and replayed for free",
+          sub="a STOP file, a spent cap or a spent stage ends the path at the guard, before anything is sent",
+          size=(10.0, 3.05))
+
+%% code @source qrkit.clients:digest
+# ---- the cache key: the same request always gives the same key ----
+a = digest("qwen", {"model": "m", "messages": [{"role": "user", "content": "hello"}]}, 0)
+b = digest("qwen", {"messages": [{"role": "user", "content": "hello"}], "model": "m"}, 0)
+c = digest("qwen", {"model": "m", "messages": [{"role": "user", "content": "hello"}]}, 1)
+print(f"  the same request with its fields reordered : {'same key' if a == b else 'another key'}")
+print(f"  the same request, a second draw            : {'same key' if a == c else 'another key'}")
+print(f"  the key                                    : {a[:32]}...")
+assert a == b and a != c
+
+%% md
+The guard is the part that protects the budget. Every stage of the study has its own share of each cap, so a
+bug in one stage cannot spend the money meant for another. Here it is, followed by three requests it must
+refuse. None of them is ever sent.
+
+%% code @source qrkit.clients:guard
+# ---- three calls the guard must refuse, tried on an empty ledger in memory ----
+from types import SimpleNamespace
+
+from qrkit.clients import BudgetExceeded, CacheMiss
+
+spent_so_far = SimpleNamespace(spent=lambda provider, role=None: 0.0 if role is None else config.QWEN_SUBCAPS["judge"])
+tries = [("a judge call past the judge's share", "judge", 0.2), ("a stage nobody planned", "side project", 0.2),
+         ("one call larger than the whole cap", "teacher", config.QWEN_CAP + 1)]
+clients.set_cache_only(False)  # only for this cell: the refusals below come from the guard, not from replay mode
+for what, role, price in tries:
+    try:
+        clients.guard(spent_so_far, "qwen", role, price)
+        print(f"  {what:<38} allowed  <- WRONG")
+    except BudgetExceeded as exc:
+        print(f"  {what:<38} refused: {exc}")
+clients.set_cache_only(not SPEND_OK)
+try:
+    clients.guard(store, "qwen", "judge", 0.2)
+except CacheMiss as exc:
+    print(f"  {'any new call in this notebook':<38} refused: {exc}")
+
+%% md
+Now one real call. Qwen3.8-27B graded this answer during the study (section 21 explains why). The notebook
+sends the same request again, and the answer comes back from the cache with the original latency and no cost.
+The question is one of the 6,102 that OpenResearcher's teacher researched, which may be shown. The benchmark's
+questions may not, and section 2 says why.
+
+%% code
+# ---- one graded answer, replayed from the cache ----
+from qrkit import judge, released
+
+audit = json.loads((RUNS / "judge" / "rule_audit.json").read_text(encoding="utf-8"))
+stats_df = pd.read_parquet(RUNS / "data" / "released_stats.parquet")
+gold_of = {(int(q), int(s)): g for q, s, g in zip(stats_df.qid, stats_df.seed, stats_df.gold)}
+wanted = {(r["qid"], r["seed"]) for r in audit["rows"] if r["judge"] and len(gold_of[(r["qid"], r["seed"])]) <= 12}
+
+
+def question_and_final(row: dict) -> tuple[str, str]:
+    """The question and the last final message of a released row."""
+    q = next(released.text_of(m) for m in row["messages"] if m["role"] == "user").removeprefix("Question: ")
+    return q, [released.text_of(m) for m in row["messages"] if m["role"] == "assistant" and m["channel"] == "final"][-1]
+
+
+row = next(r for r in released.iter_rows((42,)) if (int(r["qid"]), r["seed"]) in wanted)
+question, final = question_and_final(row)
+gold = gold_of[(int(row["qid"]), row["seed"])]
+spent_before = store.spent("qwen")
+qwen = clients.QwenClient(store, key="not needed for a replay")
+reply = qwen.chat(config.Q27B, [{"role": "user", "content": judge.prompt(question, final, gold)}], role="rule_audit",
+                  thinking=False, max_tokens=1024, temperature=0.0)
+print(f"  question        {question.splitlines()[0][:110]}")
+print(f"  gold answer     {gold}")
+print(f"  stated answer   {released.exact_answer(final)}")
+print(f"  verdict line    {judge.VERDICT.search(reply.text).group(0)}")
+print(f"  from the cache  {reply.cached}, first answered in {reply.latency_s:.1f} s")
+print(f"  credits spent   {store.spent('qwen') - spent_before:.1f} by this replay, {config.QWEN_PRICE[config.Q27B]} the first time")
+
+%% code
+# ---- the bill so far, by model and stage ----
+rows = pd.DataFrame(store.rows())
+live = rows[(rows.cached == 0) & (rows.status == 200)]
+bill = live.assign(model=live.model.map(config.short)).groupby(["model", "role"]).agg(
+    calls=("cost", "size"), cost=("cost", "sum"), median_seconds=("latency_s", "median"),
+    prompt_tokens=("prompt_tokens", "median"))
+print(f"  {'model':<20}{'stage':<14}{'calls':>7}{'cost':>10}  {'unit':<9}{'median s':>9}{'median prompt':>15}")
+print("  " + "-" * 84)
+for (model, role), r in bill.iterrows():
+    unit = "credits" if model.startswith("Qwen") else "USD"
+    secs = f"{r.median_seconds:.1f}" if r.median_seconds else "batch"
+    print(f"  {model:<20}{role:<14}{int(r.calls):>7}{r.cost:>10.3f}  {unit:<9}{secs:>9}{int(r.prompt_tokens):>15,}")
+replays = int((rows.cached == 1).sum())
+print(f"\n  {len(live):,} answered live and {replays:,} replayed from the cache so far")

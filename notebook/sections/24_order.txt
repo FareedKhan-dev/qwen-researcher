@@ -1,0 +1,106 @@
+%% md
+## 23 · The sealed order, and the words that count
+
+**Theory.** Our training stops when its time is up, even if lessons are left. Nobody can say beforehand how many
+lessons the student will get, so the order in which it gets them has to be fixed and fair. We shuffle the questions
+with a fixed seed, draw one trajectory for each question, and seal the list by its hash before the GPU starts.
+Twenty questions are set aside first for the teacher of Part I, and thirty trajectories are kept back to measure
+the loss on lessons the student never saw.
+
+Inside a lesson not every word counts. The student is graded on what it has to write: its thinking, its calls and
+its answer. The pages are there to be read. Grading them would teach it to write web pages.
+
+%% code @source qrkit.filters:select_in_order
+# ---- the selection, made again from its seed and compared with the sealed files ----
+import hashlib
+import random
+
+short_q = stats_df[(stats_df.gold_chars <= config.SHORT_ANSWER_CHARS) & ~stats_df.attached_file]
+again = select_in_order(eligible, sorted(set(short_q.qid.astype(int))))
+assert json.loads(json.dumps(again)) == selection
+sealed_text = (RUNS.parent / "notes" / "hypotheses.md").read_text(encoding="utf-8")
+for name in ("selection.json", "train.npz", "held_out.npz"):
+    prefix = hashlib.sha256((RUNS / "data" / name).read_bytes()).hexdigest()[:16]
+    print(f"  {name:<16}{prefix}  {'as sealed' if prefix in sealed_text else 'NOT THE SEALED FILE'}")
+    assert prefix in sealed_text
+print(f"\n  {len(selection['demo_questions'])} questions for Part I, {len(selection['held_out'])} trajectories held "
+      f"out, {len(selection['train_order'])} in the training order\n")
+feat = {(r["qid"], r["seed"]): r for r in eligible}
+print(f"  {'place':>5}{'question':>10}{'seed':>6}{'calls':>7}{'tokens':>9}{'graded':>9}")
+print("  " + "-" * 46)
+for place, key in enumerate(selection["train_order"][:8], start=1):
+    r = feat[tuple(key)]
+    print(f"  {place:>5}{key[0]:>10}{key[1]:>6}{int(r['calls']):>7}{int(r['tokens']):>9,}{r['supervised'] / r['tokens']:>9.0%}")
+
+%% code
+# ---- every token of the 800 lessons, sorted by what it is ----
+PAGE, THINKING, CALLING, ANSWERING = 0, 1, 2, 3
+
+
+def kinds_of(ids: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """0 for tokens the student only reads; its own tokens are thinking, a call, or the answer."""
+    out, m = np.zeros(len(ids), dtype=np.int8), mask.astype(int)
+    starts = np.flatnonzero(np.diff(np.r_[0, m]) == 1)
+    ends = np.flatnonzero(np.diff(np.r_[m, 0]) == -1) + 1
+    for s, e in zip(starts, ends):
+        think_end = s + int(np.argmax(ids[s:e] == template.THINK_END))
+        out[s:think_end + 1] = THINKING
+        out[think_end + 1:e] = CALLING if (ids[think_end + 1:e] == template.TOOL_CALL).any() else ANSWERING
+    return out
+
+
+z = np.load(RUNS / "data" / "train.npz")
+tr_ids, tr_mask, tr_off = z["ids"], z["mask"], z["offsets"]
+lessons = [kinds_of(tr_ids[a:b], tr_mask[a:b]) for a, b in zip(tr_off, tr_off[1:])]
+count = np.bincount(np.concatenate(lessons), minlength=4)
+graded = count[1:].sum()
+assert graded == tr_mask.sum()
+print(f"  tokens in the training order   {count.sum():>12,}")
+print(f"  only read                      {count[PAGE]:>12,}  {count[PAGE] / count.sum():.1%}")
+print(f"  graded                         {graded:>12,}  {graded / count.sum():.1%}")
+for k, name in ((THINKING, "thinking"), (CALLING, "calls"), (ANSWERING, "the final answer")):
+    print(f"    {name:<29}{count[k]:>12,}  {count[k] / graded:.1%} of what is graded")
+
+%% code
+# ---- the lengths along the order, and one whole lesson seen from far away ----
+from matplotlib.colors import ListedColormap
+
+fig, axes = plt.subplots(1, 2, figsize=(10.8, 3.7), gridspec_kw={"width_ratios": [1.15, 1]})
+lengths = np.diff(tr_off)
+own = np.array([(k > 0).sum() for k in lessons])
+x = np.arange(1, len(lengths) + 1)
+axes[0].bar(x, lengths, width=1.0, color="#d3d1ca", label="read")
+axes[0].bar(x, own, width=1.0, color=F.C5, label="graded")
+axes[0].set_xlabel("place in the sealed order")
+axes[0].set_ylabel("tokens")
+axes[0].legend(loc="upper right", fontsize=8.2, ncols=2)
+axes[0].set_ylim(0, 39000)
+axes[0].set_title("800 lessons in the order the student meets them", loc="left", fontsize=8.8, color=F.INK2)
+pick = int(np.argsort(lengths)[len(lengths) // 2])  # the lesson of median length
+wide = 220
+k = lessons[pick]
+grid = np.full((int(np.ceil(len(k) / wide)), wide), np.nan)
+grid.ravel()[:len(k)] = k
+axes[1].imshow(grid, aspect="auto", interpolation="nearest", cmap=ListedColormap(["#e6e5e1", F.C5, F.C1, F.C3]), vmin=-0.5, vmax=3.5)
+axes[1].set_xticks([])
+axes[1].set_yticks([])
+axes[1].grid(False)
+axes[1].set_title(f"the lesson of median length, {len(k):,} tokens, read line by line", loc="left", fontsize=8.8, color=F.INK2)
+handles = [plt.Rectangle((0, 0), 1, 1, color=c) for c in (F.GRID, F.C5, F.C1, F.C3)]
+axes[1].legend(handles, ["pages and frame", "thinking", "calls", "answer"], ncols=4, loc="upper center", bbox_to_anchor=(0.5, -0.02),
+               fontsize=8)
+finish(fig, "23_mask", f"The student reads {count[PAGE] / count.sum():.0%} of its lessons and is graded on {graded / count.sum():.0%}",
+       sub="left: one bar per trajectory; right: each small cell is one token, coloured by what it is")
+
+%% md
+**Almost two thirds of the grading falls on thinking.** The calls are 30% of it and the final answers 6%. So most of
+what the student can pick up is what happens between pages: what the teacher expected, what it found, and what it
+decides to look for next.
+
+The picture on the right is a whole lesson seen from far away. The student's own words are thin lines in a grey field of
+pages, and the answer is one short green line at the end. On the left the lessons come in no particular order
+of length, as they should after a shuffle.
+
+**Part F, in short.** 12,204 trajectories became 800 lessons. Each one was translated without repairs, accepted by a
+rule that is right 98% of the time, short enough to be read whole, and free of every test answer of 12 characters or more. The order was sealed
+before the GPU started. How far into it the student gets is for the clock to decide, and that is Part G.

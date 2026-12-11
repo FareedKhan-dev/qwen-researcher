@@ -1,0 +1,197 @@
+{
+ "base_fresh": {
+  "n": 58,
+  "ours_right": 28,
+  "reference_right": 28,
+  "both": 19,
+  "ours_only": 9,
+  "reference_only": 9,
+  "neither": 21,
+  "reference_only_reached": {
+   "page marked as fitting": 2,
+   "a note names the answer": 5,
+   "page read, not marked": 1,
+   "page never found": 1
+  },
+  "all_wrong_reached": {
+   "a note names the answer": 8,
+   "page never found": 11,
+   "page read, not marked": 4,
+   "page marked as fitting": 7
+  },
+  "wrong_by": {
+   "writer": 27,
+   "searcher": 3
+  },
+  "right_by": {
+   "searcher": 20,
+   "writer": 8
+  },
+  "ids": {
+   "both": [
+    "1133",
+    "922",
+    "491",
+    "1167",
+    "723",
+    "598",
+    "1135",
+    "206",
+    "1000",
+    "1078",
+    "354",
+    "235",
+    "192",
+    "864",
+    "628",
+    "593",
+    "1225",
+    "814",
+    "52"
+   ],
+   "ours_only": [
+    "394",
+    "560",
+    "791",
+    "495",
+    "671",
+    "835",
+    "377",
+    "876",
+    "61"
+   ],
+   "reference_only": [
+    "583",
+    "840",
+    "200",
+    "509",
+    "202",
+    "590",
+    "1126",
+    "471",
+    "403"
+   ],
+   "neither": [
+    "223",
+    "350",
+    "353",
+    "1226",
+    "1150",
+    "689",
+    "1242",
+    "865",
+    "1190",
+    "1085",
+    "1028",
+    "741",
+    "525",
+    "96",
+    "1039",
+    "103",
+    "739",
+    "521",
+    "555",
+    "490",
+    "1042"
+   ]
+  }
+ },
+ "trained_fresh": {
+  "n": 58,
+  "ours_right": 24,
+  "reference_right": 28,
+  "both": 19,
+  "ours_only": 5,
+  "reference_only": 9,
+  "neither": 25,
+  "reference_only_reached": {
+   "page marked as fitting": 2,
+   "a note names the answer": 4,
+   "page read, not marked": 1,
+   "page never found": 2
+  },
+  "all_wrong_reached": {
+   "a note names the answer": 10,
+   "page marked as fitting": 7,
+   "page never found": 11,
+   "page read, not marked": 5,
+   "page found, not read": 1
+  },
+  "wrong_by": {
+   "writer": 33,
+   "searcher": 1
+  },
+  "right_by": {
+   "writer": 17,
+   "searcher": 7
+  },
+  "ids": {
+   "both": [
+    "922",
+    "491",
+    "1167",
+    "723",
+    "598",
+    "1135",
+    "206",
+    "840",
+    "1000",
+    "1078",
+    "354",
+    "235",
+    "200",
+    "864",
+    "628",
+    "1225",
+    "814",
+    "471",
+    "52"
+   ],
+   "ours_only": [
+    "394",
+    "560",
+    "791",
+    "495",
+    "671"
+   ],
+   "reference_only": [
+    "1133",
+    "583",
+    "192",
+    "509",
+    "202",
+    "590",
+    "593",
+    "1126",
+    "403"
+   ],
+   "neither": [
+    "223",
+    "350",
+    "353",
+    "1226",
+    "1150",
+    "689",
+    "1242",
+    "865",
+    "1190",
+    "1085",
+    "1028",
+    "741",
+    "525",
+    "96",
+    "1039",
+    "103",
+    "739",
+    "521",
+    "555",
+    "835",
+    "490",
+    "377",
+    "876",
+    "1042",
+    "61"
+   ]
+  }
+ }
+}

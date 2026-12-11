@@ -1,0 +1,74 @@
+%% md
+## 9 · How long research runs, and what it is made of
+
+**Theory.** Length decides what a small model on one GPU can learn. During training, the model reads a whole
+trajectory at once, and the memory it needs grows with every token. The teacher was allowed 128,000 tokens per
+try. We will have room for 32,768. So before choosing anything, we measure how many trajectories fit, and what
+the tokens are spent on.
+
+%% code
+# ---- 12,204 trajectories against the paper's table (the paper's values cover all 16 seeds) ----
+both = stats_df
+n = len(both)
+print(f"  {'per trajectory':<28}{'seeds 42 and 43':>17}{'the paper, all 16':>19}")
+print("  " + "-" * 64)
+for name, ours_v, theirs_v in [("trajectories", f"{n:,}", f"{PAPER['trajectories'][0]:,}"),
+                               ("tool calls, mean", f"{both.calls.mean():.1f}", f"{PAPER['calls, all'][0]}"),
+                               ("searches, mean", f"{both.search.mean():.1f}", "33.6"),
+                               ("tool calls, most", f"{both.calls.max()}", "185")]:
+    print(f"  {name:<28}{ours_v:>17}{theirs_v:>19}")
+parts = both[["chars_tool", "chars_analysis", "chars_call", "chars_prompt", "chars_final"]].sum() / both.chars_total.sum()
+print("\n  where the characters are")
+for k, v in parts.items():
+    print(f"    {k.removeprefix('chars_'):<10}{v:>7.1%}")
+
+%% code
+# ---- tokens, estimated from characters: the ratio is measured on every row we tokenized ----
+features = pd.read_parquet(RUNS / "data" / "features.parquet")
+tok_rows = features[features.tokens.notna()].merge(both[["qid", "seed", "chars_total"]], on=["qid", "seed"])
+ratio = tok_rows.chars_total.sum() / tok_rows.tokens.sum()
+est = np.sort(both.chars_total / ratio)
+print(f"  {ratio:.2f} characters per token, measured on {len(tok_rows):,} tokenized trajectories")
+limits = [(config.MAX_TRAIN_TOKENS, "our training limit"), (65536, ""), (131072, "our limit when the model runs")]
+for limit, what in limits:
+    print(f"  fits in {limit:>7,} tokens: {(est <= limit).mean():>6.1%}   {what}")
+fig, axes = plt.subplots(1, 3, figsize=(10.6, 3.2), gridspec_kw={"width_ratios": [1.2, 1.2, 0.8]})
+axes[0].plot(est / 1000, np.linspace(0, 100, len(est)), color=F.C7, lw=2)
+for limit, _ in limits:
+    share = 100 * (est <= limit).mean()
+    axes[0].plot([limit / 1000] * 2, [0, share], color=F.MUTED, lw=1, ls="--")
+    axes[0].text(limit / 1000 - 2, share + 3, f"{share:.0f}%", fontsize=8, ha="right", color=F.INK2)
+axes[0].set_xlabel("tokens (thousands, estimated)")
+axes[0].set_ylabel("% of trajectories")
+axes[0].set_ylim(0, 108)
+axes[1].hist([both.search, both.open, both.find], bins=np.arange(0, 121, 8), color=list(KIND_COLOR.values()),
+             label=list(KIND_COLOR), histtype="bar")
+axes[1].set_xlabel("calls per trajectory")
+axes[1].set_ylabel("trajectories")
+axes[1].legend()
+labels = ["what the browser returned", "thinking", "calls, prompt, answer"]
+vals = [parts.chars_tool, parts.chars_analysis, parts.chars_call + parts.chars_prompt + parts.chars_final]
+bottom = 0
+for lab, v, color in zip(labels, vals, (F.C1, F.C5, F.MUTED)):
+    axes[2].bar(0, 100 * v, bottom=bottom, color=color, width=0.5)
+    axes[2].text(0.32, bottom + 50 * v, f"{100 * v:.0f}%  {lab}", va="center", fontsize=7.8, color=F.INK2)
+    bottom += 100 * v
+axes[2].set_xlim(-0.35, 2.2)
+axes[2].set_xticks([])
+axes[2].set_ylabel("% of characters")
+axes[2].grid(False)
+share32 = 100 * (est <= config.MAX_TRAIN_TOKENS).mean()
+finish(fig, "09_lengths", f"Only {share32:.0f}% of the trajectories fit in 32,768 tokens, and most of their text is web pages",
+       sub="left, the share of trajectories up to each length; middle, calls by tool; right, where the characters of all 12,204 "
+           "trajectories are")
+
+%% md
+**A research trajectory is mostly reading.** 84% of the characters are pages the browser returned, and 13% are
+the teacher's thinking. That shapes the training in two ways. For every character the student learns to write,
+it has to read about five characters of web pages. And those pages must stay out of the loss, or a student
+with room for a few hundred trajectories would spend it learning to write other people's websites. Section 23 shows the
+mask that keeps them out.
+
+The length matters as much. Two in five trajectories fit our training limit, and they are not a random two in
+five. Short trajectories are the ones where the teacher found the answer quickly, so a student trained on them
+sees easier questions than the test will ask. We accept that bias, because the alternative does not fit on the card.

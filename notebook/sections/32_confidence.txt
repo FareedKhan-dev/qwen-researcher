@@ -1,0 +1,64 @@
+%% md
+## 31 · Does it know when it is right?
+
+**Theory.** The answer format asks for a confidence between 0 and 100%. If a model says 90% on many answers, about nine in
+ten of them should be right. The gap between what it says and what comes true is its **calibration error**: we put
+the answers into bins by stated confidence, compare the average confidence in a bin with the share that was right, and average the gaps,
+each weighted by how many answers are in its bin.
+
+There are two kinds of answers to look at. Some a model gave on its own, when it thought it was done. The others are the last answers of section 29, where it was
+not done and we asked anyway. The second kind is the harder test, because the right thing to say there is often "I do not know".
+
+None of this was among the sealed predictions, and the groups are small.
+
+%% code @source qrkit.stats:reliability_bins,ece
+# ---- stated confidence against what came true: answers given freely, and answers we had to ask for ----
+from qrkit.answers import parse_confidence
+
+their_conf = {str(q): None if c != c else float(c) for q, c in zip(theirs.query_id, theirs.confidence)}
+groups = [("base, its own answers", F.C1, [(parse_confidence(runs_["base"][q]["answer"]), is_right("base", q)) for q in ids]),
+          ("trained, its own answers", F.C2, [(parse_confidence(runs_["trained"][q]["answer"]), is_right("trained", q)) for q in ids]),
+          ("30B model, its own answers", F.MUTED, [(their_conf[q], is_right("reference", q)) for q in ids]),
+          ("base, last answers", F.C1, [(parse_confidence(r["answer"]), is_right("base_last", q)) for q, r in LAST["base"].items()]),
+          ("trained, last answers", F.C2, [(parse_confidence(r["answer"]), is_right("trained_last", q)) for q,
+                                           r in LAST["trained"].items()])]
+said = {}
+print(f"  {'':<28}{'with a number':>14}{'it says':>9}{'is right':>10}{'lowest':>8}{'below 50%':>11}{'calibration error':>19}")
+print("  " + "-" * 99)
+for name, c, pairs in groups:
+    c_, ok_ = zip(*[(x, bool(y)) for x, y in pairs if x is not None])
+    said[name] = {"n": len(c_), "says": float(np.mean(c_)), "right": float(np.mean(ok_)), "color": c}
+    print(f"  {name:<28}{len(c_):>14}{np.mean(c_):>9.0%}{np.mean(ok_):>10.0%}{min(c_):>8.0%}{sum(x < 0.5 for x in c_):>11}"
+          f"{ece(list(c_), list(ok_), bins=5):>19.2f}")
+last_words = [template.tokenizer().decode(np.frombuffer(x[-1], dtype=np.int32).tolist()).split("</think>")[-1]
+              for x in talks["the lessons"][:8 * len(ups)]]
+taught_conf = [c for c in map(parse_confidence, last_words) if c is not None]
+print(f"\n  the {len(last_words)} lessons of the training: {len(taught_conf)} end with a number, {np.mean(taught_conf):.1%} on average and "
+      f"never below {min(taught_conf):.0%}")
+fig, ax = plt.subplots(figsize=(8.8, 3.2))
+for y, (name, d_) in zip(range(len(said))[::-1], said.items()):
+    ax.plot([100 * d_["right"], 100 * d_["says"]], [y, y], color=d_["color"], lw=3, alpha=0.35, solid_capstyle="round")
+    ax.plot(100 * d_["says"], y, "o", ms=9, mfc=F.SURF, mec=d_["color"], mew=2)
+    ax.plot(100 * d_["right"], y, "o", ms=9, color=d_["color"])
+ax.set_yticks(range(len(said))[::-1], [f"{name} ({d_['n']})" for name, d_ in said.items()])
+ax.set_ylim(-0.6, len(said) + 0.15)
+ax.set_xlim(-3, 103)
+ax.set_xlabel("%")
+ax.grid(axis="y", visible=False)
+ax.legend([plt.Line2D([], [], ls="", marker="o", ms=8, mfc=F.SURF, mec=F.INK2, mew=2),
+           plt.Line2D([], [], ls="", marker="o", ms=8, color=F.INK2)],
+          ["the confidence it states", "the share that was right"], ncols=2, fontsize=8.4, loc="upper left")
+late = said["trained, last answers"]
+finish(fig, "31_confidence", f"Asked before it was done, the trained model still says {late['says']:.0%} and is right "
+                             f"on {late['right'] * late['n']:.0f} of {late['n']}",
+       sub="average stated confidence and the share of right answers; in brackets, the answers that stated a number")
+
+%% md
+**The training taught it to sound sure.** As long as the two small models answer on their own, they mean what they say: 91% against 88% right for the base model, 96% against 89% for the trained one. The 30B model
+answers almost every question, so some of its answers are guesses, and it claims more than it delivers.
+
+The last answers are another matter. The base model seems to notice that it has nothing. It states 32% on average, and less than 50% on 16 of its 26 answers. The trained model states 83% on average and
+never less than 70%, and not one of these answers is right.
+
+We probably did this ourselves. One of our filters keeps only trajectories that end with the right answer, and a teacher with the right answer is nearly always sure. In the 480 lessons the stated confidence is never below 90%, and the
+student seems to have learned a high number as part of the format. It never saw a lesson that ends with "I could not find it". Keeping some of those, or not grading the confidence line during the training, might prevent this. We have tried neither.

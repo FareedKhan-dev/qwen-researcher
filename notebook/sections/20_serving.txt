@@ -1,0 +1,213 @@
+%% md
+## 19 · Serving on one card
+
+**Theory.** Between the weights and the test sits a piece of software, **vLLM**, that runs many conversations at
+once. Three things about it have to be true before its results mean anything.
+
+- **It computes the right model.** We compare the probability it gives every token of a known text with the
+  same model run by another library at high precision.
+- **Its cache works on long conversations.** The prefix cache has to hold past 40,000 tokens, with a model whose
+  layers do not all have a normal cache.
+- **Its memory is never overcommitted.** This is the one we got wrong the first time.
+
+The first check taught us something about numbers. Models are served in **bf16**, a 16-bit format that keeps two
+or three digits of every value. A recurrent layer passes its memory, with every rounding error in it, on to the
+next token and the next. So two correct programs will not agree exactly, and we have to decide how far apart
+they are allowed to be.
+
+%% code
+# ---- the same text scored by four programs, each compared with the most exact one ----
+checks = RUNS / "vm" / "night1" / "runs_checks"
+
+
+def load(name: str) -> np.ndarray:
+    """The log-probability one program gave every token of the two texts, joined."""
+    d_ = json.loads((checks / f"{name}.json").read_text(encoding="utf-8"))
+    return np.concatenate([np.array(x) for x in (d_["logprobs"] if isinstance(d_, dict) else d_)])
+
+
+exact = load("diag_fp32_torch_logprobs")
+programs = [("another kernel, 32-bit", "diag_fp32_fla_logprobs", F.C3), ("vLLM, bf16", "diag_vllm_base_vl_logprobs", F.C1),
+            ("transformers, fast kernel, bf16", "base_hf_logprobs", F.C2), ("transformers, plain, bf16", "diag_hf_torch_bf16_logprobs",
+                F.C4)]
+print(f"  {'program':<34}{'mean gap':>10}{'largest':>10}{'first 64 tokens':>17}{'last 256':>10}")
+print("  " + "-" * 81)
+pos = np.concatenate([np.arange(1, 1024)] * 2)
+fig, ax = plt.subplots(figsize=(8.8, 3.2))
+for name, file, color in programs:
+    gap = np.abs(load(file) - exact)
+    print(f"  {name:<34}{gap.mean():>10.3f}{gap.max():>10.2f}{gap[pos <= 64].mean():>17.3f}{gap[pos > 768].mean():>10.3f}")
+    edges = np.arange(0, 1025, 64)
+    ax.plot(edges[:-1] + 32, [gap[(pos > a) & (pos <= a + 64)].mean() for a in edges[:-1]], "o-", color=color, lw=1.8, ms=3.5, label=name)
+ax.set_xlabel("position in the text")
+ax.set_ylabel("gap in log-probability")
+ax.set_ylim(0, None)
+ax.legend(fontsize=8, loc="upper left")
+finish(fig, "19_drift", "In 16 bits, every correct program sits about 0.1 away from the exact answer",
+       sub="distance from the same model in 32-bit arithmetic, on two training texts of 1,024 tokens; 0 is identical")
+
+%% md
+**The gap comes from the 16-bit format.** In 32 bits, two different kernels agree to 0.01. In 16 bits, all three
+programs sit near 0.1, their gaps rise and fall at the same places in the text, and vLLM is the closest of the
+three. Our first version of this check demanded
+0.02, a tolerance that fits models built only from attention, and it failed a server that was working. The rule we use
+now compares each program with the exact one: vLLM may be no farther from it than the reference library's own
+16-bit run, with a small margin. Both of our models are served in the same format by the same program.
+
+The second check replays real sessions. We rebuilt four of OpenResearcher-30B's published sessions as growing
+prompts, 284 requests in all, and asked the server how much of each prompt it found in its cache.
+
+%% code
+# ---- how much of a long prompt comes from the cache ----
+replay = json.loads((checks / "replay_gate.json").read_text(encoding="utf-8"))
+rp = pd.DataFrame(replay["rows"])
+rp["share"] = rp.cached / rp.prompt
+print(f"  requests {len(rp)}, of them past 40,000 tokens {replay['requests_past_40k']}")
+print(f"  past 40,000 tokens, read from the cache: {replay['cached_share_past_40k']:.1%} (we asked for 80%)")
+print(f"  seconds per request there: {replay['mean_seconds_past_40k']:.2f}, conversations pushed out of "
+      f"memory: {replay['preemptions']:.0f}")
+fig, ax = plt.subplots(figsize=(8.0, 2.9))
+ax.scatter(rp.prompt / 1000, 100 * rp.share, s=11, color=F.C1, alpha=0.6, lw=0)
+ax.axhline(80, color=F.INK2, lw=1, ls="--")
+ax.text(60, 72, "the least we accepted past 40,000 tokens", fontsize=8.2, color=F.INK2)
+ax.set_xlabel("prompt length (thousands of tokens)")
+ax.set_ylabel("% read from the cache")
+ax.set_ylim(0, 104)
+finish(fig, "19_cache", f"Past 40,000 tokens, {100 * replay['cached_share_past_40k']:.0f}% of a prompt was already in the "
+                        f"cache, on average",
+       sub="each dot is one request of four published research sessions, replayed turn by turn against our server")
+
+%% md
+**Theory.** The third check is the one that failed, in the middle of the real test. Section 13 counted
+the memory: the server has room for about 600,000 tokens of conversation, and one question can grow to 131,072.
+We launched eight questions at a time and held back new launches while the memory was nearly full. But nothing
+held back the eight that were already running, and a research session only grows.
+
+Eleven minutes in, the eight contexts together outgrew the memory. The server did what it is built to do: it
+dropped a waiting conversation to make room for an active one. On its next turn the dropped conversation had to
+be read again from the beginning, which pushed out another one. Computers have a name for this from the 1960s.
+It is **thrashing**.
+
+%% code
+# ---- the server's own log, minute by minute, around the failure and the restart ----
+LINE = re.compile(r"INFO \d+-\d+ (\d+):(\d+):(\d+).*?Avg prompt throughput: ([\d.]+) tokens/s, Avg generation throughput: ([\d.]+) "
+                  r"tokens/s, Running: (\d+) reqs, Waiting: (\d+) reqs, GPU KV cache usage: ([\d.]+)%")
+
+
+def server_log(path: Path) -> pd.DataFrame:
+    """One row per status line: minutes since the test began, tokens written and read per second, load."""
+    rows_ = [[float(x) for x in m] for m in LINE.findall(path.read_text(encoding="utf-8", errors="replace"))]
+    d_ = pd.DataFrame(rows_, columns=["h", "m", "s", "read", "written", "running", "waiting", "memory"])
+    d_["minute"] = d_.h * 60 + d_.m + d_.s / 60
+    return d_
+
+
+log_df = server_log(RUNS / "vm" / "phase_b_failed" / "logs" / "serve_base.log")
+first_try = RUNS / "vm" / "phase_b_failed" / "runs_eval" / "base_test"
+window1 = json.loads((first_try / "window_attempt1.json").read_text(encoding="utf-8"))["start"]
+began = time.gmtime(window1)
+log_df["minute"] -= began.tm_hour * 60 + began.tm_min + began.tm_sec / 60
+first = log_df[(log_df.minute > 0.5) & (log_df.minute < 22.2)]
+good, bad_ = first[(first.minute > 5) & (first.minute < 10.5)], first[first.minute > 12]
+print(f"  {'':<34}{'written per second':>20}{'read per second':>18}{'waiting':>9}")
+print(f"  {'minutes 5 to 10':<34}{good.written.mean():>20.0f}{good['read'].mean():>18,.0f}{good.waiting.mean():>9.1f}")
+print(f"  {'minute 12 to the stop':<34}{bad_.written.mean():>20.0f}{bad_['read'].mean():>18,.0f}{bad_.waiting.mean():>9.1f}")
+fig, axes = plt.subplots(2, 1, figsize=(9.6, 4.0), sharex=True)
+axes[0].fill_between(first.minute, first.written, color=F.C5, alpha=0.85, lw=0)
+axes[0].set_ylabel("tokens written\nper second")
+axes[1].fill_between(first.minute, first["read"] / 1000, color=F.C1, alpha=0.85, lw=0)
+axes[1].set_ylabel("tokens read per\nsecond (thousands)")
+axes[1].set_xlabel("minutes since the test began")
+for ax in axes:
+    ax.axvline(11, color=F.INK2, lw=1, ls="--")
+    ax.set_xlim(first.minute.min(), first.minute.max())
+axes[0].text(11.2, first.written.max() * 0.86, "eight conversations no longer fit", fontsize=8.6, color=F.INK2)
+finish(fig, "19_thrash", f"When the memory overflowed, writing fell from {good.written.mean():.0f} to {bad_.written.mean():.0f} "
+                         f"tokens a second",
+       sub="the server's own status lines during the first attempt at the base model's test; above, what it wrote; below, what "
+           "it had to read")
+
+%% md
+**The card was busy the whole time, doing the same work over and over.** We stopped the run after 22 minutes. Ten
+questions had started and two had finished, and nobody had looked at an answer. The fix is also from the 1960s:
+when the work does not fit, let part of it wait instead of letting all of it fight. Every question keeps its
+place in line. It may take its next turn only if its context fits in memory beside the older questions that
+are running. The youngest wait between turns, and the oldest always runs.
+
+%% code
+# ---- load control: who may stay in memory (from vm/eval_run.py), and the rule on an example ----
+sys.path.insert(0, str(ROOT / "vm"))
+import inspect
+
+import eval_run
+
+print(textwrap.dedent(inspect.getsource(eval_run.Residency.residents)))
+pool_now = int(re.findall(r"KV cache size: ([\d,]+) tokens",
+                          (RUNS / "vm" / "phase_b_failed" / "logs" / "serve_base.log").read_text(encoding="utf-8",
+                              errors="replace"))[-1].replace(",", ""))
+room = eval_run.Residency(int(0.8 * pool_now))  # the share we chose that morning
+contexts = [("the oldest", 118_000), ("second", 96_000), ("third", 87_000), ("fourth", 91_000), ("fifth", 74_000), ("sixth", 60_000),
+            ("seventh", 22_000), ("the youngest", 9_000)]
+for who, tokens in contexts:
+    room.enter(who, tokens)
+inside = room.residents()
+print(f"  room for {room.capacity:,} tokens, {sum(t for _, t in contexts):,} wanted, 6,000 more kept free per question")
+for who, tokens in contexts:
+    print(f"    {who:<14}{tokens:>9,} tokens   {'runs' if who in inside else 'waits'}")
+
+%% md
+Waiting changes when a turn runs, never what the model is asked, so it cannot favour either model. We wrote the
+change down as a second amendment, sealed it, and started the test again. That attempt was lost when the laptop that drove it had to be
+switched off. The next one ran on the rented machine alone, and it went well for sixteen minutes.
+
+%% code
+# ---- the final base test: the same failure in the afternoon, and the second repair ----
+FINAL = next(p for p in (RUNS / "vm" / "phase_c", RUNS / "vm" / "live") if (p / "logs" / "serve_base.log").exists())
+changed = json.loads((FINAL / "runs_eval" / "base_test" / "changed_in_run.json").read_text(encoding="utf-8"))
+opened_at = json.loads((FINAL / "runs_eval" / "base_test" / "window.json").read_text(encoding="utf-8"))["start"]
+day2 = server_log(FINAL / "logs" / "serve_base.log")
+g0 = time.gmtime(opened_at)
+day2["minute"] -= g0.tm_hour * 60 + g0.tm_min + g0.tm_sec / 60
+day2 = day2[(day2.minute > 0.5) & (day2.minute < 80)]
+fixed_at = (changed["t"] - opened_at) / 60
+groups = [("before it began", day2[(day2.minute > 6) & (day2.minute < 15.5)]),
+          ("while it lasted", day2[(day2.minute > 16.5) & (day2.minute < 32)]),
+          ("after one long question ended", day2[(day2.minute > 33) & (day2.minute < fixed_at)]),
+          ("after the second repair", day2[day2.minute > fixed_at + 1])]
+print(f"  {'':<28}{'written per second':>20}{'read per second':>18}")
+print("  " + "-" * 66)
+for name, d_ in groups:
+    print(f"  {name:<30}{d_.written.mean():>18.0f}{d_['read'].mean():>18,.0f}")
+print(f"\n  the limit: {changed['limit_tokens'][0]:,} tokens, changed to {changed['limit_tokens'][1]:,} in minute {fixed_at:.0f}"
+      f", {changed['limit_tokens'][0] / pool_now:.0%} and {changed['limit_tokens'][1] / pool_now:.0%} of the memory")
+minute_mean = day2.groupby(day2.minute.astype(int)).mean()
+fig, axes = plt.subplots(2, 1, figsize=(9.6, 4.0), sharex=True)
+axes[0].bar(minute_mean.index + 0.5, minute_mean.written, width=0.92, color=F.C5)
+axes[0].set_ylabel("tokens written\nper second")
+axes[1].bar(minute_mean.index + 0.5, minute_mean["read"] / 1000, width=0.92, color=F.C1)
+axes[1].set_ylabel("tokens read per\nsecond (thousands)")
+axes[1].set_xlabel("minutes since the test began")
+for ax in axes:
+    ax.axvline(fixed_at, color=F.INK2, lw=1.2, ls="--")
+    ax.set_xlim(0, minute_mean.index.max() + 1)
+axes[0].set_ylim(0, 1.25 * minute_mean.written.max())
+axes[0].text(fixed_at + 0.6, 1.1 * minute_mean.written.max(), "almost half of the memory kept free", fontsize=8.6, color=F.INK2)
+finish(fig, "19_second", "It eased when a long question ended, and with more memory kept free it did not come back",
+       sub="one bar per minute of the final base test, from the server's own status lines")
+
+%% md
+**The overflow came back, for a reason the first repair had missed.** Reading one conversation back in needs more room than the
+conversation itself, because the server also keeps copies of the recurrent state along the way. Those copies pushed out conversations that were
+only waiting for a page. For about a quarter of an hour the server wrote a quarter of what it had written before. It eased in minute 32, when
+one of the long questions reached its limit and left.
+
+That was luck, so we did not rely on it. We hashed amendment 4 and lowered the share of the memory that running questions may hold from 80% to
+55%, inside the running test and without stopping a question. The overflow did not return, and the trained model works under the
+same limit from its first minute.
+
+One thing about this stayed odd. Why were so many questions so long? It was not because they were hard. Section 30 looks at what the model was
+doing in them.
+
+**Part E, in short.** The student's world matches the world of the paper's models where it can be measured: 99.6% of the search
+results, 97.9% of the opened pages, 96.7% of the snippets, and the same error texts. The loop grows one row of
+tokens, so a page need not be read twice while the memory holds it. The hardest part of running it was the memory.

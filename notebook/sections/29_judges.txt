@@ -1,0 +1,94 @@
+%% md
+# Part H. Results
+
+Everything so far prepared one comparison: the same questions, before and after the training. Part H makes it. We start with the judge, because
+from here on an answer is right when the judge says so. Then we count the right answers, look at how the student works now and how sure
+it is of itself, and sort the questions it still gets wrong. At the end we change our own choices one at a time, to see
+whether the answer depends on them, and read the sealed predictions back.
+
+## 28 · Who grades the answers
+
+**Theory.** An agent ends with a paragraph. Section 21 showed what a strict rule does to such
+answers: it misses one correct answer in three. So the usual grader is another language model. It gets the
+question, the gold answer and the agent's final message, and it has to say whether they mean the same thing.
+
+The paper's grader is GPT-4.1. Ours is Qwen3.8-27B, with the same instructions word for word, and before we
+trust it we have to see it agree with theirs. There is a ready test for that. The authors published the 830 final messages
+of their own model together with GPT-4.1's verdicts. We had 300 of them graded again, by our judge and by a second
+judge from another family, Claude Haiku 5.5.
+
+Agreement alone can mislead. Two judges who both say "correct" nine times out of ten agree most of the time even if they
+roll dice. **Cohen's kappa** takes that out: it is 0 when two judges agree as often as chance would make them, and
+1 when they always agree.
+
+%% code
+# ---- what the judge is asked, on an example of our own ----
+asked = judge.prompt("Which Japanese word names the spirits of Shinto?", "Explanation: ...\nExact Answer: Kami\nConfidence: 90%", "kami")
+for para in asked.split("\n\n"):
+    for line in textwrap.wrap(" ".join(para.split()), width=112)[:3]:
+        print("  " + line)
+    print()
+print(f"  the verdict is read from one line: {judge.verdict('reasoning: same word' + chr(10) + 'correct: yes')} for 'correct: "
+      f"yes', {judge.verdict('correct: no')} for 'correct: no', {judge.verdict('I cannot say')} for anything else")
+
+%% code @source qrkit.judge:agreement
+# ---- three judges on the same 300 answers ----
+from qrkit import stats
+
+cal = json.loads((RUNS / "judge" / "calibration.json").read_text(encoding="utf-8"))
+both_ok = lambda a, b: [(r[a], r[b]) for r in cal["rows"] if r[a] is not None and r[b] is not None]  # noqa: E731
+NAMES = {"gpt41": "GPT-4.1", "qwen": "Qwen3.8-27B", "haiku": "Claude Haiku 5.5"}
+pairs = [("qwen", "gpt41"), ("haiku", "gpt41"), ("qwen", "haiku")]
+tables = {}
+print(f"  {'':<36}{'answers':>8}{'agree':>9}{'by chance':>12}{'kappa':>8}")
+print("  " + "-" * 73)
+for a, b in pairs:
+    xs, ys = zip(*both_ok(a, b))
+    res = tables[a, b] = agreement(list(xs), list(ys))
+    pa, pb = np.mean(xs), np.mean(ys)
+    chance = pa * pb + (1 - pa) * (1 - pb)
+    print(f"  {NAMES[a] + ' and ' + NAMES[b]:<36}{res['n']:>8}{res['agreement']:>9.1%}{chance:>12.1%}{res['kappa']:>8.2f}")
+lo, hi = stats.wilson(round(tables["qwen", "gpt41"]["agreement"] * 300), 300)
+print(f"\n  our judge against theirs, 95% interval: {lo:.1%} to {hi:.1%}")
+odd = [r for r in cal["rows"] if r["qwen"] != r["gpt41"]]
+print(f"  where the two differ ({len(odd)} answers), the third judge sides with ours {sum(r['haiku'] == r['qwen'] for r in odd)} times and "
+      f"with GPT-4.1 {sum(r['haiku'] == r['gpt41'] for r in odd)} times")
+need = next(v for k, v in TARGETS.items() if k.startswith("H4"))
+print(f"  H4, sealed before any test: at least {need:.0%} agreement with "
+      f"GPT-4.1: {'MET' if tables['qwen', 'gpt41']['agreement'] >= need else 'NOT MET'}")
+
+%% code
+# ---- the same numbers as tables of answers ----
+fig, axes = plt.subplots(1, 3, figsize=(10.4, 3.2))
+for ax, (a, b) in zip(axes, pairs):
+    t = tables[a, b]["table"]
+    m = np.array([[t["yes_yes"], t["yes_no"]], [t["no_yes"], t["no_no"]]])
+    colors = np.array([[F.C3, F.C8], [F.C8, F.C3]])
+    for i in range(2):
+        for j in range(2):
+            ax.add_patch(plt.Rectangle((j, 1 - i), 0.97, 0.97, color=colors[i, j], alpha=0.92 if i == j else 0.80))
+            ax.text(j + 0.485, 1 - i + 0.485, str(m[i, j]), ha="center", va="center", color="white", fontsize=15, weight="bold")
+    ax.set_xlim(-0.02, 2)
+    ax.set_ylim(-0.02, 2)
+    ax.set_xticks([0.5, 1.5], ["correct", "wrong"], fontsize=8.4)
+    ax.set_yticks([1.5, 0.5], ["correct", "wrong"], fontsize=8.4)
+    ax.set_xlabel(NAMES[b], fontsize=8.8)
+    ax.set_ylabel(NAMES[a], fontsize=8.8)
+    ax.tick_params(length=0)
+    ax.grid(False)
+    for s in ax.spines.values():
+        s.set_visible(False)
+finish(fig, "28_judges", f"Our judge and the paper's judge agree on {tables['qwen', 'gpt41']['agreement']:.0%} of 300 answers",
+       sub="answers counted by the two verdicts; green cells are agreement")
+
+%% md
+**The three judges agree almost everywhere.** Chance alone would make any two of them agree on half of these answers,
+and they agree on 97 to 99% of them. With 300 answers the interval for our judge runs from 94.4% to 98.4%, so its true
+agreement could lie a little below the 95% we asked for. On the nine answers where it differs from GPT-4.1, the
+judge from the other family takes its side seven times, so part of that difference belongs to GPT-4.1.
+
+From here on every answer is graded in the same way. The final messages of the base model, the trained model and
+the paper's model go into one list, together with the last answers that section 29 explains. The list is shuffled, and no judge is told who wrote what. (The 30B model's
+answers to our test questions were already among the 300 above, so their verdicts come from the cache.) Qwen3.8-27B's
+verdict decides, and Haiku's is kept beside it. A Qwen judge could be kind to a Qwen student, and the second judge
+is how we would notice.

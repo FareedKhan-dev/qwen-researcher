@@ -1,0 +1,45 @@
+%% md
+## 45 · Reproducing this
+
+**What replays and what does not.** Every answer from a model behind an API is stored, so this notebook runs again from
+top to bottom without paying for anything. The GPU work is not repeated here. Its logs, its results and its checks are files
+that the cells above read. To repeat that part, rent a 48 GB card and run the scripts below.
+
+Two things stay private. The benchmark's questions and answers are encrypted by their authors so that they do not end up in
+training data, so nothing here prints them. And the questions behind the training data come under a licence that rules
+out commercial use, so the trained weights are not released.
+
+%% code
+# ---- the parts, pinned ----
+pins = json.loads((RUNS.parent / "notes" / "downloads.json").read_text(encoding="utf-8"))
+print("  data and models, at the revision we used")
+for name, d in pins.items():
+    print(f"    {d['repo_id']:<48}{d['revision'][:12]}  {sum(f['bytes'] for f in d['files']) / 1e6:>8,.0f} MB")
+freeze = {k: (VM_RUN / "logs" / f"freeze_{k}.txt").read_text(encoding="utf-8").splitlines() for k in ("serve", "train")}
+for k, wanted_ in (("serve", ("vllm", "torch", "transformers", "gpt-oss")), ("train",
+    ("torch", "transformers", "peft", "fla-core", "triton"))):
+    found = [x for x in freeze[k] if x.split("==")[0].split(" @")[0].lower() in wanted_]
+    print(f"\n  on the GPU machine, to {k}: " + ", ".join(x if "==" in x else "==".join(x.split("/")[-1].split("-")[:2]) for x in found))
+steps__ = [("scripts/download.py", "the released data, the corpus and the benchmark"),
+           ("scripts/prepare_data.py", "convert, filter, scan and seal the training order"),
+           ("scripts/judge_calibration.py", "grade 300 published answers with both judges"),
+           ("scripts/stage1.py g", "rent the card, set it up, run every gate"),
+           ("scripts/run_vm.py start, then watch", "base test, training, trained test, copy home, delete the machine"),
+           ("scripts/judge_runs.py and analyze.py", "grade the test and run the sealed statistics"),
+           ("scripts/teacher_demo.py", "the Qwen teacher of Part I"),
+           ("scripts/run_reading.py go, then watch", "the second harness: reader test, depth, labs, the first fresh test"),
+           ("scripts/decide_last.py", "grade the lab and choose the last step by its rule"),
+           ("scripts/run_more.py go, then watch", "121 more fresh questions on a fresh machine"),
+           ("scripts/judge_runs.py fresh, then more", "grade both fresh tests, the GPU machine computes the verdicts"),
+           ("notebook/build.py --execute", "this notebook")]
+print("\n  in this order")
+for s_, w_ in steps__:
+    print(f"    {s_:<40}{w_}")
+
+%% code
+# ---- this run of the notebook: what it asked for and what it paid ----
+now_rows = [r for r in store.rows() if r["t"] >= NB_T0]
+print(f"  requests made while this notebook ran      {len(now_rows)}")
+print(f"  answered from the store, at no cost        {sum(bool(r['cached']) for r in now_rows)}")
+print(f"  paid for                                   {sum(not r['cached'] for r in now_rows)}")
+print(f"  figures drawn                              {len(list(F.FIG_DIR.glob('*.png')))}")

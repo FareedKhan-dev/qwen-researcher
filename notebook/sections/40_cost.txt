@@ -1,0 +1,100 @@
+%% md
+## 44 · What it cost, and what went wrong
+
+**Theory.** A study that reports only its result hides half of what a reader needs to repeat it. So here is the bill, read
+from the ledgers that every paid call and every machine wrote to, and after it the mistakes. The mistakes are the more useful part.
+Nearly all of them gave no error message.
+
+%% code
+# ---- the bill, from the ledgers ----
+gpu_events = read_jsonl(RUNS / "gpu" / "ledger.jsonl")
+sessions, open_at = [], {}
+for e in gpu_events:
+    if e["event"] == "create":
+        open_at[e["vm"]] = e
+    elif e["event"] == "delete" and e["vm"] in open_at:
+        s0 = open_at.pop(e["vm"])
+        sessions.append(((e["t"] - s0["t"]) / 3600, s0["usd_per_hour"]))
+what_for = ["first evening: setup, checks, rehearsal", "morning: two attempts at the base test, lost",
+            "afternoon: both tests, the training, last answers", "evening: the second harness, first trials",
+            "an L40, deleted when an A6000 came free", "the last step's lab and the first fresh test",
+            "121 more fresh questions"]
+assert len(what_for) == len(sessions), "one line for every rented machine"
+print(f"  {'the graphics card':<52}{'hours':>8}{'USD':>8}")
+print("  " + "-" * 68)
+for (h, usd), w in zip(sessions, what_for):
+    print(f"  {w:<52}{h:>8.2f}{h * (usd + 0.00672):>8.2f}")
+gpu_h, gpu_usd = sum(h for h, _ in sessions), sum(h * (u + 0.00672) for h, u in sessions)
+print(f"  {'all':<52}{gpu_h:>8.2f}{gpu_usd:>8.2f}")
+led = pd.DataFrame(store.rows())
+paid = led[led.cost > 0]
+STAGE = {"calibration_probe": "trying the judge", "calibration": "300 published answers, to test the judges",
+         "rule_audit": "auditing the answer rule",
+         "test": "grading the test", "disputes": "two disputes, one on a 30B answer", "first_sight": "the larger Qwen model of section 32",
+         "teacher_demo": "the Qwen teacher of Part I, both runs", "teacher_grade": "grading the teachers",
+         "reader_ceiling": "a larger Qwen model reading the same pages", "quick": "a first look at the second harness",
+         "lab": "the last step's comparisons", "fresh": "grading the first fresh test", "more": "grading 121 more fresh questions"}
+bill = paid.groupby(["run", "provider"]).agg(n=("cost", "size"), cost=("cost", "sum")).reset_index()
+assert set(bill.run) == set(STAGE)
+print(f"\n  {'the models behind an API':<44}{'requests':>10}{'credits':>10}{'USD':>9}")
+print("  " + "-" * 73)
+for run_, name in STAGE.items():
+    q_, c_ = (bill[(bill.run == run_) & (bill.provider == p)] for p in ("qwen", "claude"))
+    print(f"  {name:<44}{int(q_.n.sum() + c_.n.sum()):>10,}{q_.cost.sum():>10.1f}{c_.cost.sum():>9.3f}")
+credits, usd_api = float(paid[paid.provider == "qwen"].cost.sum()), float(paid[paid.provider == "claude"].cost.sum())
+print(f"  {'all':<44}{len(paid):>10,}{credits:>10.1f}{usd_api:>9.3f}")
+print(f"\n  used of each limit: {gpu_h:.2f} of {config.VM_HARD_STOP_HOURS:.2f} hours, {credits:.0f} of {config.QWEN_CAP:.0f} "
+      f"credits, {usd_api:.2f} of {config.CLAUDE_CAP:.0f} USD")
+
+%% code
+# ---- where the card's hours went on the day of the training ----
+chain_ = json.loads((VM_RUN / "runs_chain" / "state.json").read_text(encoding="utf-8"))["steps"]
+last_vm = max((e for e in gpu_events if e["event"] == "create" and e["t"] < chain_["test_base"]["start"]), key=lambda e: e["t"])
+end_vm = [e for e in gpu_events if e["event"] == "delete" and e["vm"] == last_vm["vm"]][-1]["t"]
+parts_ = [("setup and checks", last_vm["t"], chain_["test_base"]["start"], F.MUTED),
+          ("base test", chain_["test_base"]["start"], chain_["test_base"]["end"], F.C1),
+          ("training", chain_["train"]["start"], chain_["train"]["end"], F.C5),
+          ("merge and checks", chain_["merge"]["start"], chain_["parity_trained"]["end"], F.MUTED),
+          ("trained test", chain_["test_trained"]["start"], chain_["test_trained"]["end"], F.C2)]
+extra_ = json.loads((VM_RUN / "runs_chain" / "control.json").read_text(encoding="utf-8"))["steps"]
+parts_.append(("last answers", chain_["test_trained"]["end"], extra_["last_base"]["end"], F.C7))
+parts_.append(("copy and delete", parts_[-1][2], end_vm, F.MUTED))
+fig, ax = plt.subplots(figsize=(10.2, 2.1))
+for name, a_, b_, c in parts_:
+    x0, w = (a_ - last_vm["t"]) / 60, (b_ - a_) / 60
+    ax.barh(0, w, left=x0, color=c, height=0.6, edgecolor=F.SURF)
+    if w > 14:
+        label = name if w > 40 else name.replace(" ", "\n", 1)
+        ax.text(x0 + w / 2, 0, f"{label}\n{w:.0f} min", ha="center", va="center", fontsize=8.2, color="white", weight="bold")
+ax.set_yticks([])
+ax.set_xlim(0, (end_vm - last_vm["t"]) / 60)
+ax.set_xlabel("minutes since the machine was created")
+ax.grid(False)
+testing = sum(b_ - a_ for name, a_, b_, _ in parts_ if name in ("base test", "trained test", "last answers")) / 60
+training = (chain_["train"]["end"] - chain_["train"]["start"]) / 60
+finish(fig, "39_hours", f"Testing took more of the card's time than training: {testing:.0f} minutes against {training:.0f}",
+       sub="one A6000 on the day of the training, from its creation to its deletion")
+
+%% md
+**The cards cost $6.13 in all, the Qwen models 463.2 credits and Claude 0.065 dollars.** On the day of the training the tests took 181 minutes of the card and the training 83. Testing is the larger part of a small study, because every
+question is a long conversation and every one has to be held twice. The second harness used the last four machines in the list. Most of the credits, 191 of them, went to the teacher of Part I, where each turn is a paid request. The last step's
+comparisons took 45.4, and grading the two fresh tests 23.2 and 24.2.
+
+| What went wrong | How it showed | What we changed |
+|---|---|---|
+| Windows opened text files in an old encoding | The browser's link marks turned into other characters, with no error | Every file is opened as UTF-8 by name, and a test looks for damaged marks |
+| A missing answer came back from a table as NaN | 311 rows without an answer line passed the filter that looks for one | Anything that is not text counts as missing |
+| A test answer was found inside longer words | 36 trajectories were removed for nothing | The scan matches whole words |
+| The export check compared against the wrong model | The exported model seemed to differ by 0.108 per token | The saved file is loaded again and compared: no difference |
+| The server's gate asked for more than 16-bit numbers can give | A correct server failed it | Both are measured against a 32-bit run |
+| Eight growing conversations outgrew the server's memory | 15 tokens a second in place of 155, and no error | The youngest questions wait their turn |
+| The limit for that was still too high | The same again, hours later | Almost half of the memory stays free |
+| Much of that memory held one search, sent again and again | We repaired the memory twice before we looked at what filled it | The repeats are counted, by a rule fixed before the training |
+| The laptop that drove the run was switched off | A whole attempt at the base test was lost | The machine drives itself, and results come home every five minutes |
+| A library replaced our pinned kernel with a download | The training gate counted zero calls to ours | Downloads are switched off, and the gate counted 768 calls |
+| The data file was unpacked again for every lesson | Two and a half minutes before the first step | It is unpacked once |
+| The hosted teacher sends a link's number as text | All 49 openings by number failed, and it still solved 8 of 20 questions | The number is converted, as it always was for the student |
+| A second try was asked for with no tokens left | One question ended as a "server error" | It is read as what it was, the token limit |
+| A small model copied the instruction into its answer line | Seen in a rehearsal with Qwen3.5-0.8B on a training question | The note parser drops such lines |
+| The planner test's first setting read 5 pages where 25 were meant | The question itself reached too few pages | It was stopped after a minute and run again |
+| The judge graded the 30B model only on the questions we finished | Caught before the last test ran: an unfinished question would have counted against both | The 30B model is graded on every launched question |

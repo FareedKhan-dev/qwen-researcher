@@ -1,0 +1,51 @@
+{
+ "skip": 92,
+ "max_in_flight": 12,
+ "tail_min": 28,
+ "run_margin_min": 35,
+ "verdict_margin_min": 17,
+ "steps": [
+  {
+   "name": "setup",
+   "kind": "run",
+   "minutes": 30,
+   "command": "bash vm/setup.sh"
+  },
+  {
+   "name": "tests",
+   "kind": "run",
+   "venv": "serve",
+   "minutes": 10,
+   "command": "~/.local/bin/uv pip install --python ~/venv-serve/bin/python pytest pyflakes > logs/pytest_install.log 2>&1; python -m pyflakes qrkit vm scripts tests > logs/pyflakes.log 2>&1; python -m pytest -q -p no:cacheprovider tests/test_reading.py tests/test_eval_reading.py tests/test_fresh.py tests/test_more.py tests/test_gpu.py::test_check_hours_refuses_past_the_cap"
+  },
+  {
+   "name": "export",
+   "kind": "run",
+   "venv": "train",
+   "minutes": 15,
+   "command": "python vm/export.py base --out runs/models/base"
+  },
+  {
+   "name": "serve_base",
+   "kind": "serve",
+   "model": "base",
+   "venv": "serve",
+   "minutes": 15,
+   "command": "exec vllm serve runs/models/base --served-model-name base --gpu-memory-utilization 0.60 --host 127.0.0.1 --port 8000 --max-model-len 65536 --max-num-seqs 64 --enable-prefix-caching --enable-prompt-tokens-details --generation-config vllm --seed 0 --dtype bfloat16"
+  },
+  {
+   "name": "base_more",
+   "kind": "run",
+   "venv": "serve",
+   "minutes": 240,
+   "command": "s=$(( $(cat runs/chain/end_at.txt) - 2100 - $(date +%s) )); [ $s -gt 2280 ] || { echo only $s seconds left; exit 1; }; w=$(( ($s - 1680) / 60 )); echo launch window $w minutes, the run ends after $s seconds; timeout -k 30 $s python vm/eval_reading.py --model base --split test --skip 92 --launch-min $w --max-in-flight 12 --set last_step=top3 --choice runs/eval/reader_test/choice_base.json --choice runs/eval/planner_test/choice_base.json --out runs/eval/base_more --corpus '~/qr/.hf-home/hub/datasets--Tevatron--browsecomp-plus-corpus/snapshots/*/data/*.parquet' --index '~/qr/.hf-home/hub/datasets--Tevatron--browsecomp-plus-indexes/snapshots/*/qwen3-embedding-8b/*.pkl'; test -s runs/eval/base_more/results.jsonl"
+  },
+  {
+   "name": "verdicts",
+   "kind": "run",
+   "venv": "serve",
+   "minutes": 240,
+   "command": "s=$(( $(cat runs/chain/end_at.txt) - 1020 - $(date +%s) )); [ $s -gt 60 ] || { echo only $s seconds left; exit 1; }; timeout -k 30 $s bash -c 'until [ -s runs/judge/more.json ]; do sleep 5; done' && python scripts/analyze_more.py --judge runs/judge/more.json --run runs/eval/base_more --fresh-judge runs/judge/fresh.json --fresh-run runs/eval/base_fresh --out runs/eval/more_analysis.json"
+  }
+ ]
+}

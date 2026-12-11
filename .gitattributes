@@ -1,0 +1,6 @@
+* text=auto eol=lf
+# sealed files keep their exact bytes, so their sha256 still matches
+notes/hypotheses*.md -text
+notes/*.sha256 -text
+runs/** -text
+*.png binary

@@ -1,0 +1,52 @@
+[
+ {
+  "step": "released (seeds 42 and 43)",
+  "rows": 12204,
+  "questions": 6102
+ },
+ {
+  "step": "converts cleanly (no call in a wrong channel, a result after every call)",
+  "rows": 10580,
+  "questions": 5810
+ },
+ {
+  "step": "has an Exact Answer line",
+  "rows": 10269,
+  "questions": 5721
+ },
+ {
+  "step": "names no attached file",
+  "rows": 10224,
+  "questions": 5696
+ },
+ {
+  "step": "gold answer of 60 characters or fewer",
+  "rows": 6201,
+  "questions": 3437
+ },
+ {
+  "step": "correct by the answer rule",
+  "rows": 2800,
+  "questions": 1647
+ },
+ {
+  "step": "at most 5 tool errors",
+  "rows": 2155,
+  "questions": 1291
+ },
+ {
+  "step": "32,768 tokens or fewer",
+  "rows": 1735,
+  "questions": 1024
+ },
+ {
+  "step": "the answer appears in a page it read",
+  "rows": 1587,
+  "questions": 932
+ },
+ {
+  "step": "no BrowseComp-Plus answer or URL inside",
+  "rows": 1385,
+  "questions": 834
+ }
+]

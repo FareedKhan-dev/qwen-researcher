@@ -1,0 +1,96 @@
+%% md
+## 40 · The last step, chosen by a rule
+
+**Theory.** The searcher answers when it is sure. When its 30 calls run out first, someone else has to answer, and the notes
+it leaves behind can be used in three ways, from the cheapest to the dearest:
+
+- **notes:** the writer reads every note that fits and picks the candidate that matches most clues,
+- **top3:** the writer reads the three pages whose notes fit best, up to 2,000 tokens of each,
+- **tournament:** the nine best pages are compared in pairs, and the writer reads the three that win most often.
+
+On the first trial run the writer was right much less often than the searcher, so the choice matters. To keep that choice away
+from the test questions, a rule was written down before the comparison ran: the way with the most right answers wins, unless a
+cheaper way comes within 2.0 of it. On about 30 questions a difference of two answers is noise, and a cheaper way has fewer parts
+that can fail on questions it has not seen.
+
+%% code @source qrkit.reading:LAST_STEPS,choose_last_step,best_notes
+# ---- the rule, applied to the comparison: two drafts of each way on every question the searcher left to the writer ----
+decided = json.loads((config.NOTES / "last_step_decision.json").read_text(encoding="utf-8"))
+print(f"  {decided['questions']} questions, {decided['drafts_per_question']} drafts of each way\n")
+print(f"  {'way':<14}{'right drafts':>14}{'score':>8}{'right in both drafts':>23}")
+print("  " + "-" * 59)
+for way in LAST_STEPS:
+    print(f"  {way:<14}{decided['right_drafts'][way]:>8} of {2 * decided['questions']}{decided['score'][way]:>8.1f}"
+          f"{decided['right_in_every_draft'][way]:>23}")
+rule_pick = choose_last_step(decided["score"])
+assert rule_pick == decided["last_step"]
+print(f"\n  the rule: {decided['rule']}")
+print(f"  the rule picks: {rule_pick}   (written {decided['written_utc']} UTC, before amendment 8 was sealed)")
+
+%% md
+Before any fresh question, the second harness had already met questions once. It ran on the 34 questions of the sealed test,
+which were used up, to find its design. Those 34 cannot prove anything about it, but they can be set beside the first harness,
+question by question. The next cell asks the sealed judge again, and every verdict comes from the store at no cost.
+
+%% code
+# ---- a first look on the 34 used questions: the second harness, untrained, against Part H (primary judge, exploratory) ----
+from collections import Counter
+
+items_ = {x["query_id"]: x for x in read_jsonl(RUNS / "bcplus" / "eval_items.jsonl")}
+first_look = {r["query_id"]: r for r in read_jsonl(R1 / "base_reading" / "results.jsonl")}
+work_ = [(q, items_[q]["question"], first_look[q]["answer"], items_[q]["answer"]) for q in ids
+         if (first_look[q].get("answer") or "").strip()]
+looked = judge.qwen_verdicts(qwen, work_, role="judge", run="quick")
+new_right = [int(bool(looked.get(q, {}).get("correct"))) for q in ids]
+print(f"  {'the same ' + str(N) + ' questions':<46}{'right':>7}")
+print("  " + "-" * 53)
+for name, got in (("first harness, as it comes (Part H)", right["base"]), ("first harness, trained (Part H)", right["trained"]),
+                  ("second harness, as it comes", new_right), ("OpenResearcher-30B, its published answers", right["reference"])):
+    print(f"  {name:<46}{sum(got):>7}")
+won_ = sum(x and not y for x, y in zip(new_right, right["base"]))
+lost_ = sum(y and not x for x, y in zip(new_right, right["base"]))
+print(f"\n  against the first harness: right only now on {won_} questions, right only before on {lost_}")
+by_ = Counter(first_look[q]["by"] for q in ids)
+print(f"  answered by the searcher on {by_['searcher']}, of which "
+      f"right {sum(new_right[i] for i, q in enumerate(ids) if first_look[q]['by'] == 'searcher')}, and by the writer on {by_['writer']}, "
+      f"of which right {sum(new_right[i] for i, q in enumerate(ids) if first_look[q]['by'] == 'writer')}")
+
+%% code
+# ---- the two harnesses on the used 34, drawn ----
+fig, axes = plt.subplots(1, 2, figsize=(10.6, 3.2), gridspec_kw={"width_ratios": [1, 1.15]})
+ax = axes[0]
+for i, way in enumerate(LAST_STEPS):
+    ax.bar(i, decided["score"][way], color=F.C2 if way == rule_pick else F.MUTED, width=0.6, zorder=3)
+    ax.text(i, decided["score"][way] + 0.3, f"{decided['score'][way]:.1f}", ha="center", fontsize=9, color=F.INK2)
+top_ = max(decided["score"].values())
+ax.axhspan(top_ - 2.0, top_, color=F.GRID, alpha=0.8, zorder=0)
+ax.text(-0.4, top_ - 1.6, "within 2.0 of the best", fontsize=8.2, color=F.INK2)
+ax.set_xticks(range(len(LAST_STEPS)), LAST_STEPS)
+ax.set_ylabel("score: right drafts over two")
+ax.set_ylim(0, top_ + 3)
+ax.set_title("the last step: the rule's choice in orange", loc="left", fontsize=9, color=F.INK2)
+ax = axes[1]
+bars_ = [("first harness", sum(right["base"]), F.C1), ("first, trained", sum(right["trained"]), "#9cc3ef"),
+         ("second harness", sum(new_right), F.C2), ("OpenResearcher-30B", sum(right["reference"]), F.MUTED)]
+for i, (name, k, c) in enumerate(bars_):
+    ax.barh(i, k, color=c, height=0.62)
+    ax.text(k + 0.4, i, str(k), va="center", fontsize=9, color=F.INK2)
+ax.set_yticks(range(len(bars_)), [b_[0] for b_ in bars_])
+ax.invert_yaxis()
+ax.set_xlim(0, N)
+ax.set_xlabel(f"right answers of the same {N} questions")
+ax.set_title("the used questions: exploratory", loc="left", fontsize=9, color=F.INK2)
+finish(fig, "40_first_look", f"On the used questions the second harness is right on {sum(new_right)} of {N}, the first "
+                             f"on {sum(right['base'])}",
+       sub="left: the last step chosen by the rule fixed before its comparison ran; right: the primary judge on the 34 questions that "
+           "shaped the design")
+
+%% md
+**The rule chose top3, and on the used questions the second harness more than doubles the first one's right answers.** Of 62
+drafts, the tournament was right on the most, 27, but top3 came within 2.0 of it with 24 and is the cheaper way, so the rule
+took top3. The notes alone were right on 15.
+
+On the 34 questions that shaped the design, the untrained model in the second harness is right on 16, against 7 in the first
+harness and 8 after the training. Against the first harness it gains 11 questions and loses 2. OpenResearcher-30B is right on 20 of them. When the searcher
+answers, it is right on all 7. The writer, which takes over when the 30 calls run out, is right on 9 of 27. These questions were
+used to find the design, so this gain proves nothing on its own. It only says that fresh questions are worth asking.

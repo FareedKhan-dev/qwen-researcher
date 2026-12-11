@@ -1,0 +1,147 @@
+%% md
+# Part F. Data for the student
+
+Part F turns the teacher's rows into the student's lessons. We translate each trajectory into the student's own
+format, throw out the rows that would teach the wrong thing, check that nothing in the rest gives away a test
+question, and fix the order of training before the first GPU hour.
+
+## 20 · From the teacher's format to the student's
+
+**Theory.** Harmony and Qwen3.5 say the same things in different shapes. In Harmony a thought, a call and a
+result are three messages. In Qwen3.5 a turn is one assistant message that holds the thinking and the call
+together, followed by one tool message with the result. The conversion therefore collects everything the teacher
+thought since the last result and puts it in the same turn as the call that came next.
+
+Two more choices matter. The system prompt is ours, the same text the student will see in the test, because a
+student should not meet a new prompt on exam day. And the converter never repairs a row. If a message does not
+fit, the whole trajectory is refused with a reason we can count.
+
+%% code @source qrkit.convert:harmony_to_qwen
+# ---- the running example in its new shape ----
+from qrkit.convert import ConversionError, _args, system_prompt  # what the function uses
+
+conv = convert.harmony_to_qwen(example)
+print(f"  {len(example['messages'])} Harmony messages became {len(conv)} Qwen messages\n")
+print(f"  {'':>3}  {'role':<11}{'thinking':>9}{'text':>8}  call")
+print("  " + "-" * 92)
+for i, m in enumerate(conv):
+    call = m["tool_calls"][0]["function"] if m.get("tool_calls") else None
+    shown = f"{call['name'].split('.')[1]} {json.dumps(call['arguments'], ensure_ascii=False)}" if call else ""
+    print(f"  {i:>3}  {m['role']:<11}{len(m.get('reasoning_content') or ''):>9,}{len(m['content']):>8,}  {shown[:58]}")
+before = [(released.text_of(m), m["recipient"]) for m in example["messages"] if m["recipient"] in released.CALL_RECIPIENTS]
+after = convert.calls_of(conv)
+assert [(json.loads(t), r) for t, r in before] == [(a, n) for n, a in after]
+print(f"\n  the same {len(after)} calls with the same arguments, in the same order")
+
+%% md
+The table now has the rhythm the student will be trained on: think and call, read, think and call, read, and one
+last turn that thinks and answers. Here is a single step of it in both formats, the first page the teacher opened.
+
+%% code
+# ---- one step of research, as the teacher wrote it and as the student will read it ----
+def short(text: str, width: int = 92, n: int = 3) -> str:
+    """The first lines of a text, each cut to the page."""
+    rows = [x[:width] + ("…" if len(x) > width else "") for x in text.strip().splitlines() if x.strip()]
+    return "\n".join("    " + x for x in rows[:n] + ([f"… {len(rows) - n} more lines"] if len(rows) > n else []))
+
+
+i = next(k for k, m in enumerate(example["messages"]) if m["recipient"] == "browser.open")
+print("  Harmony, three messages")
+for m in example["messages"][i - 1:i + 2]:
+    head = f"role {m['role']}" + (f", channel {m['channel']}" if m["channel"] else "") + (f", to {m['recipient']}"
+        if m["recipient"] in released.CALL_RECIPIENTS else "")
+    print(f"  [{head}]\n{short(released.text_of(m))}")
+j = next(k for k, m in enumerate(conv) if m.get("tool_calls") and m["tool_calls"][0]["function"]["name"] == "browser.open")
+step_text = template.generation_text(conv[j])
+print(f"\n  Qwen3.5, one assistant turn and one tool message\n  [assistant]\n{short('<think>' + chr(10) + step_text, n=9)}")
+print(f"  [tool]\n{short(conv[j + 1]['content'])}")
+
+%% md
+Apart from blank space at the ends, nothing the teacher wrote was changed. The thought sits between the thinking tags, the arguments moved from JSON
+into Qwen's parameter tags, and the page is the same page.
+
+A shortcut would be to pair messages by position: every second message is a call. The next cell counts why that
+would fail.
+
+%% code
+# ---- how many thoughts stand before each call, over every row that converts ----
+tp = json.loads((RUNS / "data" / "thoughts_per_call.json").read_text(encoding="utf-8"))
+per_call = {int(k): v for k, v in tp["thoughts_before_a_call"].items()}
+n_calls = sum(per_call.values())
+several = sum(v for k, v in per_call.items() if k > 1)
+most = max(per_call)
+print(f"  calls                                        {n_calls:>9,}")
+print(f"  after exactly one thought                    {per_call[1]:>9,}  {per_call[1] / n_calls:.1%}")
+print(f"  after two or more                            {several:>9,}  {several / n_calls:.1%}")
+print(f"  trajectories with at least one such call     {tp['rows_with_several_thoughts_before_a_call']:>9,}"
+      f"  {tp['rows_with_several_thoughts_before_a_call'] / tp['rows']:.1%}")
+print(f"  the most thoughts before a single call       {most:>9,}")
+fig, ax = plt.subplots(figsize=(9.2, 3.0))
+edges = [1, 2, 3, 4, 5, 10, 20, 50, 100, most + 1]
+names = ["1", "2", "3", "4", "5 to 9", "10 to 19", "20 to 49", "50 to 99", f"100 to {most}"]
+heights = [sum(v for k, v in per_call.items() if a <= k < b) for a, b in zip(edges, edges[1:])]
+bars = ax.bar(names, heights, color=[F.C3] + [F.C2] * (len(names) - 1), width=0.7)
+ax.set_yscale("log")
+ax.set_ylim(8, max(heights) * 4)
+for b, h in zip(bars, heights):
+    ax.text(b.get_x() + b.get_width() / 2, h * 1.18, f"{h:,}", ha="center", fontsize=8.4, color=F.INK2)
+ax.set_xlabel("thoughts between the last result and the call")
+ax.set_ylabel("calls (log scale)")
+ax.grid(axis="x", visible=False)
+finish(fig, "20_thoughts", f"{100 * several / n_calls:.0f}% of the calls follow more than one thought, and they sit "
+                           f"in {100 * tp['rows_with_several_thoughts_before_a_call'] / tp['rows']:.0f}% of the trajectories",
+       sub="every call in the rows that convert; the converter joins all thoughts since the last result into one turn")
+
+%% md
+**A rare case would spoil a quarter of the data.** Fewer than five calls in a hundred follow several thoughts,
+but those calls are spread over a quarter of the trajectories, and pairing by position would shift every later
+message in each of them. The converter looks at who a message is addressed to, and that is never ambiguous.
+
+At the far end is a call that came after 257 thoughts in a row. The teacher talked to itself for pages before it
+searched again. Such rows are long, and the length filter in the next section removes most of them.
+
+Now the rows that were refused.
+
+%% code
+# ---- the refused rows, by reason ----
+refused = features[~features.converted].error
+reasons = {"a message in a channel where none belongs (section 10)": refused.str.contains("unexpected channel").sum(),
+           "arguments the browser could not read": refused.str.contains("arguments").sum(),
+           "a call with no result after it": refused.str.contains("no result").sum()}
+assert sum(reasons.values()) == len(refused)
+print(f"  {len(features):,} rows, {int(features.converted.sum()):,} converted, {len(refused):,} refused\n")
+for what, n in reasons.items():
+    print(f"  {n:>6,}  {what}")
+print("\n  what unreadable arguments look like")
+for ex in tp["examples"]["an object with a typing error"][:2] + tp["examples"]["plain words, not an object"][:1]:
+    print(f"    question {ex['qid']}: {ex['text'].strip()[:96]}")
+
+%% md
+The second group is small and easy to understand. In the first two examples the teacher wanted to search for a phrase in quotes and lost
+count of the quotation marks. In the third it wrote the words alone. A parser that guesses could rescue these 169 rows. We let them go, because
+a guess about what the teacher meant is no longer something the teacher did.
+
+One trap is left, and it belongs to our own laptop. The browser marks its links with the characters 【 and 】. Python on
+Windows opens text files in an older encoding unless it is told otherwise, and then those marks turn into
+something else without any error.
+
+%% code
+# ---- the link marks, read with the right encoding and with Windows' default, then the training texts checked ----
+mark = "【3†kami†britannica.com】"
+wrong = mark.encode("utf-8").decode("cp1252", errors="replace")
+print(f"  read as UTF-8            {mark}")
+print(f"  read as Windows-1252     {wrong}")
+print(f"  tokens                   {len(template.encode(mark))} and {len(template.encode(wrong))}")
+checked, marks, damaged = 0, 0, 0
+for key in selection["train_order"][:60]:
+    text = "".join(m["content"] + (m.get("reasoning_content") or "") for m in convert.harmony_to_qwen(released.read_row(*key)))
+    checked += len(text)
+    marks += text.count("【")
+    damaged += text.count("ã€") + sum(0xD800 <= ord(c) <= 0xDFFF for c in text)
+print(f"\n  the first 60 training trajectories: {checked:,} characters, {marks:,} link marks, {damaged} damaged")
+assert marks and not damaged
+
+%% md
+A student trained on the second line would learn links that the real browser never writes. Every file in this
+project is opened as UTF-8 by name, and a test in the package fails if a damaged mark ever appears in converted
+text.

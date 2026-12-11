@@ -1,0 +1,166 @@
+{
+ "N": 34,
+ "label_fallbacks": {
+  "trained": 0,
+  "base": 0,
+  "reference": 0
+ },
+ "unfinished": {
+  "base": 0,
+  "trained": 0
+ },
+ "accuracy": {
+  "base": {
+   "correct": 7,
+   "of": 34,
+   "acc": 0.2059,
+   "wilson95": [
+    0.1035,
+    0.368
+   ]
+  },
+  "trained": {
+   "correct": 8,
+   "of": 34,
+   "acc": 0.2353,
+   "wilson95": [
+    0.1244,
+    0.4
+   ]
+  },
+  "reference": {
+   "correct": 20,
+   "of": 34,
+   "acc": 0.5882,
+   "wilson95": [
+    0.4222,
+    0.7363
+   ]
+  }
+ },
+ "H1": {
+  "n": 34,
+  "trained_correct": 8,
+  "base_correct": 7,
+  "trained_only": 3,
+  "base_only": 2,
+  "p_one_sided": 0.5,
+  "p_two_sided": 1.0,
+  "diff": 0.0294,
+  "ci95": [
+   -0.0882,
+   0.1471
+  ],
+  "met": false,
+  "detectable_gain_if_20_or_30_percent_differ": [
+   0.1947,
+   0.2412
+  ]
+ },
+ "H2": {
+  "trained_opened": 16,
+  "base_opened": 10,
+  "p_one_sided": 0.03515625,
+  "p_two_sided": 0.0703125,
+  "met": true
+ },
+ "H3": {
+  "pairs": 34,
+  "trained_median": 13692.5,
+  "base_median": 18246.0,
+  "z": -1.5301,
+  "p_one_sided": 0.06299127418635718,
+  "p_two_sided": 0.12598254837271436,
+  "met": false
+ },
+ "H5_exploratory": {
+  "ratio": 0.4,
+  "ci95": [
+   0.1875,
+   0.625
+  ],
+  "met": false
+ },
+ "sensitivity": {
+  "H1_both_finished": {
+   "n": 34,
+   "trained_correct": 8,
+   "base_correct": 7,
+   "trained_only": 3,
+   "base_only": 2,
+   "p_one_sided": 0.5,
+   "p_two_sided": 1.0,
+   "diff": 0.0294,
+   "ci95": [
+    -0.0882,
+    0.1471
+   ],
+   "met": false,
+   "detectable_gain_if_20_or_30_percent_differ": [
+    0.1947,
+    0.2412
+   ]
+  },
+  "H1_second_judge": {
+   "n": 34,
+   "trained_correct": 9,
+   "base_correct": 7,
+   "trained_only": 4,
+   "base_only": 2,
+   "p_one_sided": 0.34375,
+   "p_two_sided": 0.6875,
+   "diff": 0.0588,
+   "ci95": [
+    -0.0882,
+    0.2059
+   ],
+   "met": false,
+   "detectable_gain_if_20_or_30_percent_differ": [
+    0.1947,
+    0.2412
+   ]
+  }
+ },
+ "behaviour": {
+  "base": {
+   "rows": 34,
+   "ends": {
+    "answered": 8,
+    "endless turn": 6,
+    "token cap": 2,
+    "context cap": 15,
+    "turn cap": 3
+   },
+   "mean_calls": {
+    "find": 0.24,
+    "open": 2.62,
+    "search": 64.24
+   },
+   "mean_turns": 67.59,
+   "mean_generated_tokens": 18091,
+   "mean_seconds": 1300.1,
+   "opened_gold_or_evidence": 10,
+   "searched_into_gold_or_evidence": 29
+  },
+  "trained": {
+   "rows": 34,
+   "ends": {
+    "endless turn": 5,
+    "context cap": 5,
+    "turn cap": 13,
+    "token cap": 2,
+    "answered": 9
+   },
+   "mean_calls": {
+    "find": 5.18,
+    "open": 20.21,
+    "search": 48.15
+   },
+   "mean_turns": 73.97,
+   "mean_generated_tokens": 15469,
+   "mean_seconds": 828.4,
+   "opened_gold_or_evidence": 16,
+   "searched_into_gold_or_evidence": 30
+  }
+ }
+}

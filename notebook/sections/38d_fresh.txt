@@ -1,0 +1,154 @@
+%% md
+## 41 · Fresh questions, sealed, against the 30B model
+
+**Theory.** A harness designed on 34 questions will look good on those 34. A claim needs questions it has never met, and
+predictions written down before they run. So the test split's sealed order was continued. Its first 34 questions are the sealed
+test's, and the fresh questions start at the 35th. Two more notes were hashed for them, each before its first fresh question ran.
+
+- **Amendment 8** fixed the second harness as it stood, with the last step of section 40, and made two predictions on fresh
+  questions. H8: the new harness answers a larger share of them than the first harness answered of the sealed 34, 7 of 34. H9: from
+  the same first notes, the trained model of Part G as the searcher beats the untrained one.
+- **Amendment 9** came after amendment 8's questions were graded. On those, the 4B model and OpenResearcher-30B were level, but on
+  only 58 questions. So 121 more fresh questions ran under a third prediction. H10: on the new questions, the 4B model reaches at
+  least 0.8 of the 30B model's accuracy. It is met only if the lower end of a one-sided 95% interval of their ratio is 0.8 or more.
+
+OpenResearcher-30B is graded on its published answers to the same questions, by the same judges, in the same shuffled batch as
+ours. It ran in its own harness, so this compares whole systems. A question our run did not finish counts as wrong for us alone.
+
+%% code
+# ---- the three predictions, as sealed, and the bars they set ----
+for name in ("hypotheses_amendment8", "hypotheses_amendment9"):
+    for h_, prediction, test in [[c.strip() for c in line.strip("|").split("|")] for line in sealed[name].splitlines()
+                                 if re.match(r"^\| H\d", line)]:
+        print(textwrap.fill(prediction, width=108, initial_indent=f"  {h_:<6}", subsequent_indent=" " * 8))
+        print(textwrap.fill(test, width=108, initial_indent=" " * 6 + "by ", subsequent_indent=" " * 9) + "\n")
+TARGETS.update({"H8 one-sided Fisher p, fresh questions above the first harness's 7 of 34, below": 0.05,
+                "H9 one-sided McNemar p, the trained searcher above the untrained one, below": 0.05,
+                "H10 one-sided 95% lower bound of accuracy over OpenResearcher-30B's, at least": 0.80})
+for k in [k for k in TARGETS if k.startswith(("H8", "H9", "H10"))]:
+    print(f"  {k:<84}{TARGETS[k]:>6.2f}")
+
+%% code
+# ---- amendment 8, recomputed from the judges' labels with the sealed script's own functions ----
+sys.path.insert(0, str(ROOT / "scripts"))
+import analyze_fresh
+import analyze_more
+import gap_fresh
+
+fresh_lab = json.loads((RUNS / "judge" / "fresh.json").read_text(encoding="utf-8"))["rows"]
+first_rows = json.loads((RUNS / "judge" / "test.json").read_text(encoding="utf-8"))["rows"]
+f_ids = list(dict.fromkeys(r["query_id"] for r in read_jsonl(R2 / "base_fresh" / "launched.jsonl")))
+f_rows = {r["query_id"]: r for r in read_jsonl(R2 / "base_fresh" / "results.jsonl")}
+old_ids = sorted({r["query_id"] for r in first_rows if r["system"] == "base"}, key=int)
+new8, _ = analyze_fresh.labels(fresh_lab, "base_fresh", f_ids)
+old8, _ = analyze_fresh.labels(first_rows, "base", old_ids)
+H8 = analyze_fresh.h8(new8, old8)
+done8 = [q for q in f_ids if analyze_fresh.finished(f_rows.get(q))]
+H9 = analyze_fresh.h9(analyze_fresh.labels(fresh_lab, "trained_fresh", done8)[0], analyze_fresh.labels(fresh_lab, "base_fresh", done8)[0])
+on_vm8 = json.loads((R2 / "fresh_analysis.json").read_text(encoding="utf-8"))
+assert H8 == on_vm8["H8"] and H9 == on_vm8["H9"], "the notebook and the sealed run on the GPU machine must agree"
+print(f"  fresh questions launched {len(f_ids)}, finished {len(done8)}; the question ids follow the sealed test's 34 in the order\n")
+print(f"  H8   second harness    {H8['new_right']} of {H8['n_new']}  ({H8['new_share']:.0%}, {H8['new_ci95'][0]:.0%} "
+      f"to {H8['new_ci95'][1]:.0%})")
+print(f"       first harness     {H8['old_right']} of {H8['n_old']}  ({H8['old_share']:.0%}, {H8['old_ci95'][0]:.0%} "
+      f"to {H8['old_ci95'][1]:.0%})")
+need8 = next(v for k, v in TARGETS.items() if k.startswith("H8"))
+print(f"       one-sided Fisher p {H8['p_one_sided']:.4f}   {'MET' if H8['p_one_sided'] < need8 else 'NOT MET'}")
+need9 = next(v for k, v in TARGETS.items() if k.startswith("H9"))
+print(f"\n  H9   trained searcher  {H9['trained_right']} of {H9['n']},  untrained {H9['base_right']} of {H9['n']}")
+print(f"       right only with the trained one {H9['trained_only']}, only with the untrained one {H9['base_only']}")
+print(f"       one-sided McNemar p {H9['p_one_sided']:.3f}, two-sided {H9['p_two_sided']:.3f}"
+      f"   {'MET' if H9['p_one_sided'] < need9 else 'NOT MET'}")
+t_beh = on_vm8["exploratory"]["trained_fresh"]
+print(f"       the trained searcher ran out of calls on {t_beh['ends'].get('call limit', 0)} of {t_beh['finished']}")
+ref8, _ = analyze_fresh.labels(fresh_lab, "reference", f_ids)
+print(f"\n  exploratory: OpenResearcher-30B right on {sum(ref8)} of {len(f_ids)}, the second harness on {sum(new8)}")
+
+%% code
+# ---- amendment 9: H10 on 121 more fresh questions, both judges, then all fresh questions together (exploratory) ----
+more_lab = json.loads((RUNS / "judge" / "more.json").read_text(encoding="utf-8"))["rows"]
+m_ids = list(dict.fromkeys(r["query_id"] for r in read_jsonl(R3 / "base_more" / "launched.jsonl")))
+m_rows = {r["query_id"]: r for r in read_jsonl(R3 / "base_more" / "results.jsonl")}
+on_vm9 = json.loads((R3 / "more_analysis.json").read_text(encoding="utf-8"))
+assert not set(m_ids) & set(f_ids) and not set(m_ids) & set(ids), "no question is used twice"
+H10 = {who: analyze_more.h10(analyze_fresh.labels(more_lab, "base_more", m_ids, who)[0],
+                             analyze_fresh.labels(more_lab, "reference", m_ids, who)[0]) for who in ("qwen", "haiku")}
+assert H10["qwen"] == on_vm9["H10"] and H10["haiku"] == on_vm9["sensitivity"]["H10_second_judge"]
+ours9, _ = analyze_fresh.labels(more_lab, "base_more", m_ids)
+ref9, _ = analyze_fresh.labels(more_lab, "reference", m_ids)
+pooled = analyze_more.h10(new8 + ours9, ref8 + ref9)
+assert pooled == on_vm9["exploratory"]["all_fresh"]
+need10 = next(v for k, v in TARGETS.items() if k.startswith("H10"))
+print(f"  {len(m_ids)} more questions launched, {sum(analyze_fresh.finished(m_rows.get(q)) for q in m_ids)} finished\n")
+print(f"  {'':<30}{'ours':>8}{'30B':>6}{'ratio':>8}{'95% interval':>16}{'one-sided low':>15}   verdict")
+print("  " + "-" * 101)
+for label_, h_ in (("H10, primary judge", H10["qwen"]), ("H10, second judge", H10["haiku"]),
+                   (f"all {pooled['n']} fresh, exploratory", pooled)):
+    lo_, hi_ = h_["ratio_ci95"]
+    verdict_ = ("MET" if h_["ratio_low_one_sided"] >= need10 else "NOT MET") if label_.startswith("H10") else "(not a test)"
+    print(f"  {label_:<30}{h_['ours_right']:>8}{h_['reference_right']:>6}{h_['ratio']:>8.3f}{lo_:>9.3f} to {hi_:.3f}"
+          f"{h_['ratio_low_one_sided']:>13.3f}     {verdict_}")
+h10 = H10["qwen"]
+print(f"\n  on the {h10['n']}: right only for us {h10['ours_only']}, only for the 30B model {h10['reference_only']}, exact McNemar "
+      f"two-sided p {h10['p_two_sided']:.3f}")
+print(f"  our accuracy {h10['ours_share']:.1%} ({h10['ours_ci95'][0]:.1%} to {h10['ours_ci95'][1]:.1%}), the 30B "
+      f"model's {h10['reference_share']:.1%} ({h10['reference_ci95'][0]:.1%} to {h10['reference_ci95'][1]:.1%})")
+print(f"  ours minus the 30B model {100 * h10['diff']:+.1f} points, 95% interval {100 * h10['diff_ci95'][0]:+.1f} "
+      f"to {100 * h10['diff_ci95'][1]:+.1f}")
+print(f"  the two judges agree on {on_vm9['exploratory']['judges_agree']:.1%} of the items")
+
+%% code
+# ---- every test of the second harness in one picture ----
+sets_ = [("sealed test, 34", right["base"], right["reference"], "first harness"),
+         ("used 34, exploratory", new_right, right["reference"], "second harness"),
+         ("fresh, amendment 8", new8, ref8, "second harness"),
+         ("fresh, amendment 9", ours9, ref9, "second harness"),
+         ("all fresh, exploratory", new8 + ours9, ref8 + ref9, "second harness")]
+fig, axes = plt.subplots(1, 2, figsize=(11.0, 3.6), gridspec_kw={"width_ratios": [1.35, 1]})
+ax = axes[0]
+for y, (name, ours_, ref_, which) in enumerate(sets_):
+    for dy, got, c in ((0.16, ours_, F.C1 if which == "first harness" else F.C2), (-0.16, ref_, F.MUTED)):
+        k_, n_ = sum(got), len(got)
+        lo_, hi_ = stats.wilson(k_, n_)
+        ax.plot([100 * lo_, 100 * hi_], [y + dy, y + dy], color=c, lw=3, alpha=0.4, solid_capstyle="round")
+        ax.plot(100 * k_ / n_, y + dy, "o", color=c, ms=7)
+        ax.text(100 * hi_ + 1.2, y + dy, f"{k_} of {n_}", va="center", fontsize=8, color=F.INK2)
+ax.set_yticks(range(len(sets_)), [s_[0] for s_ in sets_], fontsize=8.6)
+ax.invert_yaxis()
+ax.set_xlim(0, 100)
+ax.set_xlabel("right answers (%), with 95% intervals")
+ax.legend([plt.Line2D([], [], color=c, marker="o", lw=0) for c in (F.C1, F.C2, F.MUTED)],
+          ["4B model, first harness", "4B model, second harness", "OpenResearcher-30B"], fontsize=8, ncols=3,
+          loc="upper center", bbox_to_anchor=(0.5, 1.16))
+ax = axes[1]
+for y, (name, h_) in enumerate((("amendment 9", H10["qwen"]), ("all fresh", pooled))):
+    lo_, hi_ = h_["ratio_ci95"]
+    ax.plot([lo_, hi_], [y, y], color=F.C2, lw=3, alpha=0.4, solid_capstyle="round")
+    ax.plot(h_["ratio"], y, "o", color=F.C2, ms=8)
+    ax.plot([h_["ratio_low_one_sided"]] * 2, [y - 0.18, y + 0.18], color=F.INK2, lw=2)
+    ax.text(h_["ratio"], y - 0.3, f"{h_['ratio']:.2f}", ha="center", fontsize=8.6, color=F.INK2)
+ax.axvline(need10, color=F.C8, lw=1.2, ls="--")
+ax.text(need10 - 0.01, 1.45, "the sealed bar, 0.8", ha="right", fontsize=8.2, color=F.C8)
+ax.set_yticks([0, 1], ["121 new questions", "all 179, exploratory"], fontsize=8.6)
+ax.set_ylim(1.7, -0.6)
+ax.set_xlim(0.55, 1.25)
+ax.set_xlabel("our right answers over the 30B model's")
+finish(fig, "41_fresh", f"On {pooled['n']} fresh questions the untrained 4B model is right on {sum(new8) + sum(ours9)}, the 30B model "
+                        f"on {sum(ref8) + sum(ref9)}", sub="left: accuracy on each set; right: the ratio with its two-sided 95% interval, "
+                                                           "the black tick is the one-sided lower bound that H10 is judged on")
+
+%% md
+**On fresh questions the second harness holds up, and it comes close to the 30B model without reaching the sealed bar.**
+H8 is met. The untrained model in the second harness is right on 28 of 58 fresh questions, 48%, where the first harness was right
+on 7 of 34, 21%, and the one-sided Fisher p is 0.0069. H9 is not met. The trained model of Part G, put in as the searcher, is right
+on 24 where the untrained one is right on 28. It ran out of calls on 50 of the 58, so what it learned in the first harness did not
+help it in the second.
+
+On those 58 questions OpenResearcher-30B was right on 28 as well, and amendment 9 asked whether that holds on 121 more. Our system
+is right on 63 of them and the 30B model on 71, a ratio of 0.887. Its two-sided interval runs from 0.740 to 1.062, and the one-sided
+lower bound is 0.763, below the bar of 0.8, so **H10 is not met**. The second judge gives the same counts. Only we are right on 15
+of the questions, only the 30B model on 23, and a split at least that uneven happens about one time in four with no difference at
+all (p 0.256). So the 4B model is close to the 30B model, and 121 questions cannot show that it reaches 0.8 of it.
+
+All 179 fresh questions together give 91 against 99, a ratio of 0.919 with a lower bound of 0.806. That clears the bar, but the
+decision to add the 121 was taken after the 58 had been seen, so the pooled number stays exploratory, as amendment 9 says.

@@ -1,0 +1,52 @@
+%% md
+# Part E. The environment
+
+A student trained in one world and tested in another is not being tested fairly. Part E rebuilds the world the
+teacher worked in: the same search engine, the same browser, the same error messages, over the benchmark's
+closed web. Then it builds the loop that runs the student inside that world, and rehearses it. By the end of
+this part, the only thing left to change between the two test runs is the model.
+
+## 15 · A search engine over a closed web
+
+**Theory.** The search engine here is **dense**. A model reads a text and returns a vector, a list of 4,096
+numbers, trained so that a question and the pages that answer it point in similar directions. All 100,195 pages
+were turned into vectors once, and the authors of the benchmark publish them. A search embeds the query, takes
+its inner product with every page vector, and returns the pages with the highest scores.
+
+The embedding model is **Qwen3-Embedding-8B**, twice the size of our student. Three small conventions have to
+be copied exactly, because the page vectors were made with them. The query gets an instruction in front, the
+vector is the hidden state of the **last** token, and it is scaled to length 1. Get one of them wrong and the engine still
+returns pages, only worse ones, for both models alike, and nothing crashes to warn you.
+
+%% code
+# ---- one search, from the words to the page the model reads ----
+flow = {
+    "q": (1.1, 2.1, "the model's query", "data"),
+    "enc": (3.55, 2.1, "instruction + query into\nQwen3-Embedding-8B", "llm"),
+    "vec": (6.0, 2.1, "last token's state,\nscaled to length 1", "code"),
+    "dot": (8.45, 2.1, "inner product with\n100,195 page vectors", "code"),
+    "top": (8.45, 0.85, "the best 20 pages", "data"),
+    "snip": (6.0, 0.85, "a title and a snippet\nfor each", "code"),
+    "page": (3.55, 0.85, "a page of results,\ncut to one view", "output"),
+}
+draw_flow(flow, [("q", "enc", None), ("enc", "vec", None), ("vec", "dot", None), ("dot", "top", None), ("top", "snip", None),
+                 ("snip", "page", None)], "15_search", "A search is one pass through an 8B model and one matrix product",
+          sub="the page vectors are fixed, so the same query always returns the same pages", size=(9.9, 2.75), legend=False)
+
+%% code @source qrkit.browser.dense:DenseSearcher.encode,DenseSearcher.search
+# ---- is it the engine they used? 50 of their logged queries, searched again on our GPU ----
+from qrkit.browser import dense
+
+check = json.loads((RUNS / "vm" / "night1" / "runs_checks" / "retrieval.json").read_text(encoding="utf-8"))
+print(f"  the instruction: {dense.PREFIX!r}\n")
+print(f"  queries from OpenResearcher-30B's published log   {check['queries']}")
+print(f"  the same pages in the same order                  {check['same_list_in_order']}")
+print(f"  the same ten pages on top, in any order           {check['same_top10_set']}")
+print(f"  pages in common, on average                       {check['mean_overlap']:.1%}")
+assert check["ok"]
+
+%% md
+**It is the same engine.** Searching their logged queries again returned 99.6% of the same pages, and 48 of 50
+queries gave the same ten on top. What is left is rounding: two pages with almost equal scores can trade places
+when the same model runs on another GPU. We ran this check before every test, because an error here would have
+hurt both of our models equally and stayed invisible in their comparison.

@@ -1,0 +1,48 @@
+%% md
+## 11 · Two tries at the same question
+
+**Theory.** One try says little about how hard a question is, because the teacher samples its words at random.
+**Pass@k** is the share of questions solved by at least one of k tries. The paper reports 0.567 for one try
+and 0.639 for two. With two seeds we can compute the same thing on the questions with short answers, but only
+with our strict rule, which misses some correct answers. So we expect lower numbers than the paper's judge
+gave, and we look at the shape instead: how often the two tries agree.
+
+%% code
+# ---- pass@1 and pass@2 on the short-answer questions, graded by the strict rule ----
+short_f = features[features.gold_chars <= config.SHORT_ANSWER_CHARS]
+tries = short_f.pivot_table(index="qid", columns="seed", values="correct", aggfunc="max").dropna().astype(bool)
+solved = tries.sum(axis=1)
+recall = audit["summary"]["recall_estimated_over_pool"]
+p1, p2 = tries.to_numpy().mean(), (solved > 0).mean()
+print(f"  questions with a short answer and both tries: {len(tries):,}")
+print(f"  {'':<26}{'strict rule':>12}{'the paper, GPT judge':>23}")
+print(f"  {'pass@1':<26}{p1:>12.3f}{PAPER['pass@1'][0]:>23.3f}")
+print(f"  {'pass@2':<26}{p2:>12.3f}{PAPER['pass@2'][0]:>23.3f}")
+print(f"  pass@1 if the rule caught every correct answer (it catches {recall:.0%}, section 21): about {p1 / recall:.2f}")
+print(f"  solved by both tries {(solved == 2).mean():.1%}, by one {(solved == 1).mean():.1%}, by neither {(solved == 0).mean():.1%}")
+independent = 1 - (1 - p1) ** 2
+fig, ax = plt.subplots(figsize=(7.6, 2.4))
+left = 0
+for k, color, lab in ((2, F.C3, "both tries"), (1, F.C4, "one try"), (0, F.C8, "neither")):
+    v = 100 * (solved == k).mean()
+    ax.barh(0, v, left=left, color=color, height=0.55)
+    ax.text(left + v / 2, 0, f"{lab}\n{v:.0f}%", ha="center", va="center", fontsize=8.6, color="white" if k != 1 else F.INK)
+    left += v
+ax.set_xlim(0, 100)
+ax.set_yticks([])
+ax.set_xlabel("% of questions, graded by the strict rule")
+ax.grid(False)
+finish(fig, "11_two_tries", f"A second try adds {100 * (p2 - p1):.0f} points, where independent luck would "
+                            f"add {100 * (independent - p1):.0f}",
+       sub=f"{len(tries):,} short-answer questions, each researched twice by the teacher from a different random seed")
+
+%% md
+**Luck decides few of these questions.** If each try were an independent draw, a second one
+would add about 24 points. It adds 6. A question the teacher solves once, it usually solves again, and a
+question it fails, it usually fails again. Part of that is our rule, since an answer written in a way the rule
+cannot match fails both times. But the paper's judge sees the same pattern over 16 tries. The paper says that over 20% of the questions were
+never solved, and its project page says over 30%.
+
+**Part C, in short.** The teacher's research is long and mostly reading. About one trajectory in eight holds a
+call that never ran, and two in five gold answers cannot be checked by a rule. What is left after removing
+those is a smaller and easier set than the release as a whole, and Part F builds the training data from it.

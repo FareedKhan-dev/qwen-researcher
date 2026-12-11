@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "If you use this work, please cite it as below."
+title: "A 4B Qwen Model as a Deep Research Agent on One GPU"
+authors:
+  - family-names: Khan
+    given-names: Fareed
+date-released: 2026-12-11
+url: "https://github.com/FareedKhan-dev/qwen-researcher"
+license: MIT

@@ -1,0 +1,200 @@
+%% md
+## 32 · Where the questions are lost
+
+**Theory.** A wrong answer is the end of a story, and the stories differ. The paper's case studies describe several of them: a
+model that never opens a page and guesses, one that has the right page on screen and misreads it, and one that searches until its
+space is full. Each calls for a different repair. So we sort every question into one of six endings, by rules that
+need no reading of the text.
+
+%% code
+# ---- six endings, for both models ----
+def ending(s: str, q: str) -> str:
+    """How one question went, from its record and its verdict."""
+    r = runs_[s][q]
+    if is_right(s, q):
+        return "right"
+    if r["end"] != "answered":
+        return "got stuck, no answer" if stuck[s][ids.index(q)] else "ran out, never stuck"
+    if not r["opened"]:
+        return "answered without opening a page"
+    return "had the evidence open, answered wrong" if r["target_opened"] else "never found the evidence"
+
+
+ORDER = [("right", F.C3), ("had the evidence open, answered wrong", F.C4), ("never found the evidence", F.C1),
+         ("answered without opening a page", F.C5), ("ran out, never stuck", F.C2), ("got stuck, no answer", F.C8)]
+how = {s: Counter(ending(s, q) for q in ids) for s in ("base", "trained")}
+print(f"  {'':<42}{'base':>8}{'trained':>10}")
+print("  " + "-" * 60)
+for k, _ in ORDER:
+    print(f"  {k:<42}{how['base'][k]:>8}{how['trained'][k]:>10}")
+fig, ax = plt.subplots(figsize=(9.8, 2.5))
+for y, s in ((1, "base"), (0, "trained")):
+    left = 0
+    for k, c in ORDER:
+        n = how[s][k]
+        if n:
+            ax.barh(y, n, left=left, color=c, height=0.56, edgecolor=F.SURF)
+            ax.text(left + n / 2, y, str(n), ha="center", va="center", color="white", fontsize=9, weight="bold")
+            left += n
+ax.set_yticks([1, 0], ["base", "trained"])
+ax.set_xlim(0, N)
+ax.set_ylim(-0.45, 2.1)
+ax.set_xlabel(f"the {N} questions")
+ax.grid(False)
+shown_ = [(k, c) for k, c in ORDER if how["base"][k] + how["trained"][k]]
+ax.legend([plt.Rectangle((0, 0), 1, 1, color=c) for _, c in shown_], [k for k, _ in shown_], ncols=4, fontsize=8, loc="upper left",
+          bbox_to_anchor=(-0.005, 1.04))
+LOOP = "got stuck, no answer"
+finish(fig, "32_endings", f"Of the questions left open, the base model got stuck on {how['base'][LOOP]} and the trained model "
+                          f"on {how['trained'][LOOP]}",
+       sub="every test question, sorted by the judge's verdict and by what the model opened")
+
+%% md
+**Far fewer questions get stuck, and only one more is answered.** The base model left 26 questions open and got stuck on 21 of them. The trained model left 25 open and got stuck on 6, so 19 now run out without a loop. Each model gave one wrong answer, so wrong answers are
+not the problem. Unfinished questions are.
+
+What was missing on them? The benchmark marks two kinds of pages (section 3). Evidence pages support a step on the way, and the **gold pages** among them hold the answer itself. H2 counted both kinds. The next cell follows
+the gold pages alone, from the results screen to the open page to the right answer, and puts the 30B model beside our two. As before, we count only what was on
+the screen. We thought of this after we knew the results. It looks for reasons and tests nothing.
+
+%% code
+# ---- the way to a gold page: on the screen, opened, answered ----
+def way(s: str, q: str) -> tuple[list[int], bool]:
+    """A gold page's best place on every results screen that showed one, and whether the model opened a gold page."""
+    places = [[k + 1 for k, d in x.items() if d in gold_of[q]] for x in screens[s][q]]
+    return [x[0] for x in places if x], any(c.get("opened") in gold_of[q] for c in runs_[s][q]["calls_log"])
+
+
+ways = {s: [way(s, q) for q in ids] for s in ("base", "trained")}
+big_log = theirs.set_index(theirs.query_id.astype(str)).loc[ids]
+on_screen_ = {s: [bool(p) for p, _ in ways[s]] for s in ways} | {"reference": [bool(x) for x in big_log.gold_searched]}
+gold_open = {s: [o for _, o in ways[s]] for s in ways} | {"reference": [x > 0 for x in big_log.gold_opened]}
+steps_ = {s: (sum(on_screen_[s]), sum(gold_open[s]), sum(is_right(s, q) for q, o in zip(ids, gold_open[s]) if o)) for s in SYSTEM}
+print(f"  {'of ' + str(N) + ' questions':<46}{'base':>10}{'trained':>10}{'30B model':>11}")
+print("  " + "-" * 77)
+for what, vals in (("a gold page was on a results screen", [steps_[s][0] for s in SYSTEM]),
+                   ("a gold page was opened", [steps_[s][1] for s in SYSTEM]),
+                   ("right, when one was opened", [f"{steps_[s][2]} of {steps_[s][1]}" for s in SYSTEM]),
+                   ("right, when none was opened", [f"{sum(right[s]) - steps_[s][2]} of {N - steps_[s][1]}" for s in SYSTEM])):
+    print(f"  {what:<46}" + "".join(f"{v:>{w}}" for v, w in zip(vals, (10, 10, 11))))
+for s in ("base", "trained"):
+    never = [p for p, o in ways[s] if p and not o]
+    print(f"\n  {s}: on {len(never)} questions a gold page was on the screen and never opened.", end="")
+    print(f" In the middle case it was on {np.median([len(p) for p in never]):g} screens, at best in "
+          f"place {np.median([min(p) for p in never]):g}", end="")
+g_ = mcnemar_exact([int(x) for x in gold_open["trained"]], [int(x) for x in gold_open["base"]])
+print(f"\n\n  gold page opened only by the trained model on {g_['a_only']} questions, only by the base model on {g_['b_only']}, two-sided "
+      f"p {g_['p_two_sided']:.3f}, exploratory")
+
+%% code
+# ---- which pages they open: evidence among all the different pages ----
+pages_of = {s: {q: {c["opened"] for c in runs_[s][q]["calls_log"] if c.get("opened")} for q in ids} for s in ("base", "trained")}
+different = {s: sum(len(x) for x in pages_of[s].values()) for s in pages_of} | {"reference": int(big_log.different_pages.sum())}
+useful = {s: sum(len(x & evidence_of[q]) for q, x in pages_of[s].items())
+          for s in pages_of} | {"reference": int(big_log.evidence_opened.sum())}
+print(f"  {'':<34}{'base':>8}{'trained':>10}{'30B model':>12}")
+print("  " + "-" * 64)
+print(f"  {'different pages opened':<34}" + "".join(f"{different[s]:>{w}}" for s, w in zip(SYSTEM, (8, 10, 12))))
+print(f"  {'evidence pages among them':<34}" + "".join(f"{useful[s]:>{w}}" for s, w in zip(SYSTEM, (8, 10, 12))))
+print(f"  {'their share':<34}" + "".join(f"{useful[s] / different[s]:>{w}.0%}" for s, w in zip(SYSTEM, (8, 10, 12))))
+more, better = different["trained"] - different["base"], useful["trained"] - useful["base"]
+print(f"\n  after the training: {more} more pages, {better} more evidence pages, {better / more:.0%} of the difference")
+early = (features.set_index(["qid", "seed"]).loc[taught].answer_seen_at == 1).mean()
+print(f"  in the {SEEN} lessons the student saw, the first results screen already held the answer in {early:.0%}")
+fig, axes = plt.subplots(1, 2, figsize=(10.8, 3.5), gridspec_kw={"width_ratios": [1.15, 1]})
+ax = axes[0]
+for s, name in (("reference", "30B model"), ("trained", "trained"), ("base", "base")):
+    ax.plot(range(3), steps_[s], "o-", color=COL[s], lw=2.4, ms=8)
+    ax.text(2.08, steps_[s][2], f"{steps_[s][2]}   {name}", va="center", fontsize=9, color=F.INK2)
+    for x, v in enumerate(steps_[s][:2]):
+        if (s, x) != ("base", 0):
+            ax.text(x, v + 1.5, str(v), ha="center", fontsize=9, color=F.INK2)
+ax.set_xticks(range(3), ["a gold page\non the screen", "a gold page\nopened", "and the answer\nright"])
+ax.set_xlim(-0.25, 2.75)
+ax.set_ylim(0, N)
+ax.set_ylabel(f"questions, of {N}")
+ax.grid(axis="x", visible=False)
+ax = axes[1]
+for x, s in enumerate(SYSTEM):
+    ax.bar(x, useful[s], color=COL[s], width=0.6)
+    ax.bar(x, different[s] - useful[s], bottom=useful[s], color=COL[s], alpha=0.28, width=0.6)
+    ax.text(x, different[s] + 4, f"{useful[s] / different[s]:.0%} evidence", ha="center", fontsize=9, color=F.INK2)
+ax.set_xticks(range(3), ["base", "trained", "30B model"])
+ax.set_ylim(0, 1.15 * max(different.values()))
+ax.set_ylabel("different pages opened")
+ax.grid(axis="x", visible=False)
+finish(fig, "32_gold", f"The student opens as many pages as the 30B model, {different['trained']} against {different['reference']}, but "
+                       f"fewer of them are evidence",
+       sub="left: from the results screen to the right answer; right: all different pages opened on the same questions, evidence "
+           "in full color")
+
+%% md
+**The student learned to open pages, and not which ones.** A gold page was on the screen for 24, 24 and 29 of the 34 questions. The base model opened one on 6 questions, the trained model on 11 and the 30B model on 20. Whoever opens one is usually right, on 5 of 6,
+8 of 11 and 19 of 20 questions.
+
+The right panel shows the other side. In number of pages the student has caught up with the 30B model, 184 against 181. The base model opened only 41, but it chose them as well as the 30B model chose its own: 54% and 51% of them are evidence. For the student it is 27%. It opened
+143 pages more than before, and the difference holds 27 evidence pages, about one in five. So a part of what H2 measured is volume. Who opens more pages also opens more of the right ones.
+
+The habit of opening came across, and the judgement did not keep up with it. Section 5 named that judgement as the thing we hoped a small model could learn from a large one. One possible reason lies in the lessons. In more than half of those the student saw, the answer was already on the
+first results screen, so the choice of a page was often an easy one.
+
+Is the right choice possible at all, from a title and 180 characters? To find out we take the first screen on which a gold page appeared, for every question and both models, and show it to Qwen3.8-27B together with the question. It knows nothing
+else about the session, and it is asked to name the one result it would open, or none. Beside its choices we put what the models did next at that moment.
+
+%% code
+# ---- the first screen with a gold page: what the models did next, and what a larger Qwen model would open ----
+sight = json.loads((RUNS / "data" / "first_sight.json").read_text(encoding="utf-8"))
+moments = {s: [r for r in sight["rows"] if r["system"] == s] for s in ("base", "trained")}
+
+
+def picks(s: str) -> Counter:
+    """Qwen3.8-27B's choices on one model's screens. "None of them" and an empty reply both count as no choice."""
+    return Counter("no choice" if r["picked"] in ("none", "no reply") else r["picked"] for r in moments[s])
+
+
+views = [("base model, its next step", Counter(r["own"] for r in moments["base"])),
+         ("trained model, its next step", Counter(r["own"] for r in moments["trained"])),
+         ("30B model, its next step", Counter(r["own"] for r in sight["reference"])),
+         ("Qwen3.8-27B, the base model's screens", picks("base")),
+         ("Qwen3.8-27B, the trained model's screens", picks("trained"))]
+MOVES = [("gold page", F.C3), ("other evidence", "#8fd9bd"), ("another page", F.C4), ("searched again", F.C8),
+         ("no choice", "#d5d3cc"), ("no page came up", "#8a8880")]
+assert all(set(c) <= {k for k, _ in MOVES} for _, c in views)
+heads = ("gold page", "evidence", "another", "search", "no choice", "failed")
+print(f"  {'':<42}{'screens':>8}" + "".join(f"{h:>11}" for h in heads))
+print("  " + "-" * 116)
+for what, c in views:
+    print(f"  {what:<42}{sum(c.values()):>8}" + "".join(f"{c[k]:>11}" for k, _ in MOVES))
+all_ = moments["base"] + moments["trained"]
+gold_picks = sum(r["picked"] == "gold page" for r in all_)
+print(f"\n  Qwen3.8-27B picks a gold page on {gold_picks} of {len(all_)} screens, {gold_picks / len(all_):.0%}. A blind pick would hit one "
+      f"on {np.mean([len(r['gold_links']) / r['on_screen'] for r in all_]):.0%}")
+print(f"  the gold page stands in place {np.median([r['gold_links'][0] + 1 for r in moments['base']]):g} in the middle case of the base "
+      f"model's screens, {np.median([r['gold_links'][0] + 1 for r in moments['trained']]):g} of the trained model's, and first "
+      f"on {sum(r['gold_links'][0] == 0 for r in all_)} of {len(all_)}")
+fig, ax = plt.subplots(figsize=(10.2, 3.5))
+for y, (what, c) in zip(range(len(views))[::-1], views):
+    left = 0
+    for k, color in MOVES:
+        w = 100 * c[k] / sum(c.values())
+        if w:
+            ax.barh(y, w, left=left, color=color, height=0.62, edgecolor=F.SURF)
+            ax.text(left + w / 2, y, str(c[k]), ha="center", va="center", fontsize=9, weight="bold",
+                    color=F.INK2 if color in ("#8fd9bd", "#d5d3cc") else "white")
+            left += w
+ax.set_yticks(range(len(views))[::-1], [what for what, _ in views])
+ax.set_xlim(0, 100)
+ax.set_ylim(-0.5, len(views) + 0.1)
+ax.set_xlabel("screens (%)")
+ax.grid(False)
+ax.legend([plt.Rectangle((0, 0), 1, 1, color=c) for _, c in MOVES], [k for k, _ in MOVES], ncols=len(MOVES), fontsize=8.2,
+          loc="upper left", bbox_to_anchor=(-0.005, 1.04), columnspacing=1.4)
+finish(fig, "32_first_sight", f"Shown the same screens, Qwen3.8-27B picks a gold page {gold_picks} times in {len(all_)}",
+       sub="the first results screen that held a gold page, one per question and model; the numbers in the bars are screens")
+
+%% md
+**For a larger model it is, about half of the time.** With nothing but the question and the screen, Qwen3.8-27B picks a gold page on 23 of the 48 screens, and other evidence on 5 more. A blind pick would hit a gold page about 4 times. Always taking the top link would not
+help either: the gold page stands in place 5 or 6 in the middle case, and it comes first on only 2 screens.
+
+At the same moment the base model searched again on 22 of 24 screens, and the trained model on 16 of 24. The 30B model did so too, on 19 of 29, but it opened a gold page on 20 questions before it was done. The comparison is not even, because the models were free
+to search on and the larger Qwen model was asked to choose. What it shows is that a title and a short preview often hold enough to choose by. Whether a model of 4B parameters can learn to use that is open.

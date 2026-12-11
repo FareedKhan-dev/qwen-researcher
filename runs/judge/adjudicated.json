@@ -1,0 +1,18 @@
+{
+ "rows": [
+  {
+   "system": "reference",
+   "query_id": "1152",
+   "correct": true,
+   "qwen": true,
+   "haiku": false
+  },
+  {
+   "system": "trained",
+   "query_id": "882",
+   "correct": false,
+   "qwen": false,
+   "haiku": true
+  }
+ ]
+}

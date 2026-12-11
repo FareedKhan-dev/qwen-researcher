@@ -1,0 +1,30 @@
+{
+ "sweep": 1,
+ "ask_whole": true,
+ "model": "base",
+ "questions": 58,
+ "reach": {
+  "whole": {
+   "gold": 31,
+   "evidence": 45,
+   "pages": 1450
+  },
+  "planned": {
+   "gold": 18,
+   "evidence": 32,
+   "pages": 1280
+  },
+  "both": {
+   "gold": 24,
+   "evidence": 38,
+   "pages": 1345
+  }
+ },
+ "searches_planned": 256,
+ "used_34": {
+  "whole": 16,
+  "planned": 9,
+  "both": 14
+ },
+ "planning_seconds": 81.7
+}

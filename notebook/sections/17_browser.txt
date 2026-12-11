@@ -1,0 +1,119 @@
+%% md
+## 16 · Search, open and find, rebuilt
+
+**Theory.** The teacher learned to read pages of a particular shape: numbered lines of a fixed width, link marks
+like `【4†title†domain】`, a window line at the top. Our student learns from those pages and must meet the
+same shape at test time. The page layout comes from OpenAI's open-source browser tool, the one the teacher
+used (Apache-2.0). Everything behind it is ours: the corpus, the search engine, the titles, the snippets, and
+the errors.
+
+So the question is whether our version shows a page exactly as the teacher saw it. We can check, because two
+pieces of the teacher's corpus are on this machine, with 303,636 pages. We open one of them in our browser and
+compare the result with the released trajectory, byte for byte.
+
+%% code
+# ---- open a page the teacher opened, in our browser, and compare the two ----
+from qrkit.browser.backend import CorpusBackend
+from qrkit.browser.render import Browser
+
+
+class NoSearch:
+    """This cell only opens pages, so the search engine returns nothing."""
+
+    def search(self, query, topn):
+        return []
+
+
+teacher_web = Corpus(sorted((config.RAW / "or_corpus" / "data").glob("*.parquet")))
+browser = Browser(CorpusBackend(teacher_web, NoSearch()))
+rugby = released.read_row(2895, 42)
+k = next(i for i, m in enumerate(rugby["messages"]) if m["recipient"] == "browser.open")
+theirs_page = released.text_of(rugby["messages"][k + 1])
+url = re.match(r"^\[\d+\] .* \((\S+)\)", theirs_page).group(1)
+our_page = browser.call("browser.open", {"id": url})
+strip_cursor = lambda page: re.sub(r"^\[\d+\]", "[]", page)  # a cursor counts the pages of one session
+print(f"  question 2895: {rugby['question']}")
+print(f"  the teacher opened {url}\n")
+show_page(our_page, 9)
+print(f"\n  identical to the teacher's page, {len(our_page):,} characters: {strip_cursor(our_page) == strip_cursor(theirs_page)}")
+
+%% code
+# ---- the same comparison for every page the teacher opened that we hold (scripts/page_check.py) ----
+pages = json.loads((RUNS / "data" / "page_check.json").read_text(encoding="utf-8"))
+print(f"  opened pages compared     {pages['pages_compared']:,}")
+print(f"  identical, byte for byte  {pages['same']:,}  ({pages['same'] / pages['pages_compared']:.1%})")
+print(f"  different                 {pages['different']:,}\n")
+print("  what differs, in the first three")
+for e in pages["examples"][:3]:
+    print(f"    ours    {e['ours'][20:80]!r}")
+    print(f"    theirs  {e['theirs'][20:80]!r}\n")
+
+%% md
+**98 pages in 100 come out identical.** The rest differ in how a parser treats damaged HTML, such as `&copy`
+without its semicolon, or one broken character. A model that learned to read the teacher's pages will not
+notice.
+
+Errors are part of the world too. The teacher's trajectories are full of them: guessed addresses, arguments
+that do not exist, searches with no result. The student sees those messages in training, so it has to see the
+same ones in the test.
+
+%% code
+# ---- five wrong calls, and what the browser answers ----
+fresh = Browser(CorpusBackend(teacher_web, NoSearch()))
+wrong = [("an argument that does not exist", "browser.search", {"query": "rugby", "recency_days": 30}),
+         ("a guessed address", "browser.open", {"id": "https://example.com/nothing"}),
+         ("a search with no result", "browser.search", {"query": "rugby"}),
+         ("looking inside a page before opening one", "browser.find", {"pattern": "rugby"}),
+         ("a tool that does not exist", "browser.click", {"id": 1})]
+for what, name, args in wrong:
+    print(f"  {what}")
+    print(textwrap.fill(fresh.call(name, args), width=104, initial_indent="    ", subsequent_indent="    ") + "\n")
+
+%% md
+**Theory.** The snippets took the most work. The teacher's search service made them with **Lucene**, a Java
+search library. It parses the query, finds every match in the page, grows each match to a whole sentence, keeps
+the best 50 sentences in page order, joins them, and shows the first 180 characters. Putting Java on the rented
+machine for this would have cost setup time, so we wrote the same steps in Python and measured the result
+against 20,043 snippets in their published log.
+
+The measurement did the teaching. Our first version, which simply joined every sentence with a query word, matched
+71%. Java's rules for where a sentence ends are stranger than they look. A period ends a sentence only before a
+capital letter, a line break never does, and the first sentence of a page is found by scanning backwards.
+
+%% code @source qrkit.browser.lucene:MAX_PASSAGES,snippet
+# ---- the snippet on a page of our own, then every version against their log ----
+from qrkit.browser import lucene
+
+page_text = ("Our tower leans. It was begun in 1173 and took two centuries. The tower of Pisa is about 56 metres tall, measured on the low "
+             "side. Visitors climb 294 steps. Engineers made the tower safe in 2001.")
+for q in ("tower of Pisa height", '"294 steps"', "tower AND", "cathedral"):
+    print(f"  {q:<24} {lucene.snippet(q, page_text)!r}")
+val = json.loads((RUNS / "data" / "snippet_validation.json").read_text(encoding="utf-8"))["configs"]
+versions = [("v1", "every matching sentence, joined"), ("guess+newline", "Lucene's steps, a line break ends a sentence"),
+            ("guess+any_period", "any period ends a sentence"), ("guess+digits", "a digit may start a sentence"),
+            ("guess", "our first guess at Java's rules"), ("jdk", "Java's rules as written"),
+            ("jdk+quirk", "and the backward scan on the first one")]
+print(f"\n  {'version':<48}{'identical snippets':>20}")
+print("  " + "-" * 68)
+for key, label in versions:
+    print(f"  {label:<48}{val[key]['equal']:>11,} {val[key]['rate']:>7.1%}")
+fig, ax = plt.subplots(figsize=(9.0, 2.9))
+rates = [100 * val[key]["rate"] for key, _ in versions]
+ax.barh(range(len(versions)), rates, color=[F.MUTED] + [F.C1] * 5 + [F.C3], height=0.68)
+for i, v in enumerate(rates):
+    ax.text(v + 0.8, i, f"{v:.1f}%", va="center", fontsize=8.2, color=F.INK2)
+ax.set_yticks(range(len(versions)), [label for _, label in versions])
+ax.invert_yaxis()
+ax.set_xlim(0, 108)
+ax.set_xlabel("snippets identical to the published log (%)")
+ax.grid(axis="y", visible=False)
+finish(fig, "16_snippets", f"Copying Java's sentence rules took the snippets from {rates[0]:.0f}% to {rates[-1]:.0f}% identical",
+       sub=f"{val['jdk']['items']:,} search results from OpenResearcher-30B's log, rebuilt from the same pages with each version")
+
+%% md
+**Two of the four queries show why the copy had to be exact.** The query `tower AND` is not valid in Lucene's
+language, and the service then shows the start of the page instead of an error. A query with no match shows
+the start too. A model that meets these snippets thousands of times learns what they mean.
+
+One wrong rule was enough to ruin the match. When a line break ended a sentence, agreement fell from 95.6% to
+43.8%. We would not have found that by reading our own code. We found it by comparing with their output.

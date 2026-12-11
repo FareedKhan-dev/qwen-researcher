@@ -1,0 +1,101 @@
+%% md
+## 22 · Nothing from the exam in the lessons
+
+**Theory.** If a test question, or its answer, is somewhere in the training data, a better score may only mean a
+better memory. This is called **contamination**, and it can happen on two levels. A training question may be a test
+question in other words. Or a training page may hold a test answer, because the teacher read it on its way to
+something else.
+
+For the questions we use two nets. The first looks for any run of 13 words that both sets share, which catches
+copies. The second compares the words of every training question with the words of every test question and catches
+rewordings that keep the rare words. Each word counts more when it is rare, so "lighthouse" matters and "which" does not. The score is a
+cosine, from 0 for no shared words to 1 for the same words.
+
+A score needs something to stand next to. So we also make 200 damaged copies of test questions, with every
+third word removed, and see whether the nets catch those.
+
+%% code @source qrkit.contamination:ngrams,ngram_overlap,tfidf_max
+# ---- 6,102 training questions against the 830 test questions (only ids, counts and scores are printed) ----
+import re
+
+import pyarrow.parquet as pq
+
+from qrkit.contamination import _words
+
+train_q = {}
+for path in released.seed_files(42):  # every seed holds the same questions
+    t = pq.read_table(path, columns=["qid", "question"]).to_pydict()
+    train_q.update(zip(map(int, t["qid"]), t["question"]))
+test_q = {r["query_id"]: r["question"] for r in bcplus.load()}
+shared = ngram_overlap(train_q, test_q)
+best = tfidf_max(train_q, test_q)
+top = sorted(best.items(), key=lambda kv: -kv[1][0])
+
+planted = {f"copy of {q}": " ".join(w for i, w in enumerate(test_q[q].split()) if i % 3 != 2) for q in sorted(test_q)[:200]}
+caught = tfidf_max(planted, test_q)
+caught_right = sum(k == f"copy of {v[1]}" for k, v in caught.items())
+print(f"  {len(train_q):,} training questions, {len(test_q)} test questions")
+print(f"  pairs that share 13 words in a row            {len(shared):>6}")
+print(f"  highest similarity of any training question   {top[0][1][0]:>6.3f}")
+print(f"  training questions above 0.6, our line        {sum(v[0] >= 0.6 for v in best.values()):>6}")
+print(f"\n  200 damaged copies: lowest similarity {min(v[0] for v in caught.values()):.3f}, "
+      f"median {np.median([v[0] for v in caught.values()]):.3f}, matched to the right question {caught_right} times")
+print(f"  copies that fall below our own line of 0.6    {sum(v[0] < 0.6 for v in caught.values()):>6}")
+print("\n  the five closest pairs, by id")
+for qid, (score, tid) in top[:5]:
+    print(f"    training {qid:>6}   test {tid:>5}   {score:.3f}")
+
+%% code
+# ---- the two groups on one axis ----
+fig, ax = plt.subplots(figsize=(9.6, 3.2))
+bins = np.linspace(0, 1, 61)
+a, _ = np.histogram([v[0] for v in best.values()], bins=bins)
+b, _ = np.histogram([v[0] for v in caught.values()], bins=bins)
+mid = (bins[1:] + bins[:-1]) / 2
+ax.bar(mid, a / a.sum(), width=0.0145, color=F.C1, label=f"{len(best):,} training questions")
+ax.bar(mid, b / b.sum(), width=0.0145, color=F.C2, label="200 damaged copies of test questions")
+ax.axvline(0.6, color=F.INK2, lw=1, ls="--")
+ax.text(0.607, ax.get_ylim()[1] * 0.86, "we would read\neverything above 0.6", fontsize=8.2, color=F.INK2)
+ax.set_xlabel("similarity to the closest test question")
+ax.set_ylabel("share of the group")
+ax.legend(loc="upper left", bbox_to_anchor=(0.19, 1.0), fontsize=8.6)
+finish(fig, "22_similarity", f"No training question comes closer than {top[0][1][0]:.2f} to a test question",
+       sub="word similarity with rare words counting more; the copies lost every third word and still land far to the right")
+
+%% md
+**A wide empty space separates the two groups.** No training question shares 13 words in a row with a test question, and
+the closest pair scores 0.24. The damaged copies lost a third of their words and still start at 0.43, and
+every one of them was matched to the question it came from.
+
+The copies also corrected us. We had drawn our line at 0.6, and 79 of the 200 copies fall below it. The line alone
+would have let them through. What clears our data is the empty space between the two groups.
+
+Next, the pages inside the trajectories. Here we look for the test answers themselves and for the web addresses of
+the test's evidence pages. Answers shorter than 12 characters are left out of this scan, because short words and
+years turn up everywhere.
+
+%% code @source qrkit.contamination:answer_scan
+# ---- test answers and test pages inside the trajectories that passed the first eight filters ----
+from qrkit import contamination
+from qrkit.contamination import _URL, normalize_url
+
+late = [r for r in map(plain, features.to_dict("records")) if all(test(r) for _, test in FILTERS[:-1])]
+with_answer = [r for r in late if r["bc_answers"]]
+with_url = [r for r in late if r["bc_urls"]]
+either = [r for r in late if r["bc_answers"] or r["bc_urls"]]
+answers_bc, urls_bc = contamination.bcplus_targets(bcplus.load())
+print(f"  looked for: {len(answers_bc)} test answers of 12 characters or more, {len(urls_bc):,} addresses of evidence pages")
+print(f"  trajectories scanned                         {len(late):>6,}")
+print(f"    a test answer somewhere in the text        {len(with_answer):>6,}")
+print(f"    a page that is evidence for a test question{len(with_url):>6,}")
+print(f"    either, and so removed                     {len(either):>6,}  {len(either) / len(late):.0%}")
+per = Counter(r["bc_answers"] for r in with_answer)
+print(f"    of those with an answer, {per[1]} hold exactly one")
+toy = "The lighthouse keeper was John Smith, see https://www.Example.org/keepers/?id=3 for more."
+print(f"\n  the scan on a toy text: {answer_scan(toy, {'john smith'}, {'example.org/keepers'})}")
+
+%% md
+**One trajectory in eight holds a test answer or an evidence page, and it looks like chance.** The teacher was after something else,
+and a name that happens to answer a test question came by on a page. Most of these rows hold exactly one such
+name. A student would hardly learn the answer to a question it never saw from a name in passing, but a clean test
+should not rest on "hardly". All 202 rows go, and that is the last line of the funnel in section 21.

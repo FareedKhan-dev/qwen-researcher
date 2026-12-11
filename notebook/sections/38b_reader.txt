@@ -1,0 +1,96 @@
+%% md
+## 39 · A model that reads every page it is shown
+
+**Theory.** The second harness keeps the model, the closed web and the three browser tools, and changes who reads. Every search
+hands its best unread pages, one at a time, to the same 4B model in a context of its own, which holds the question, the search
+and one page of at most 2,000 tokens. It writes three short lines: the facts on the page that fit the question, the answer if the
+page states it, and how well the page matches, and this note takes the place of the preview. The first search is the question itself,
+and its first 75 results are read before the model makes its first call. Every later search reads its five best unread pages.
+So one model plays four roles, each in a context of its own:
+
+- **the reader** writes one note per page, at temperature 0 and without thinking,
+- **the searcher** has the three browser tools of the first harness, sees notes where it saw previews, and has at most 30 calls,
+- **the writer** answers when the searcher has used its calls, from the full text of the three pages whose notes fit best,
+- **the planner** writes new searches from other sides, but only when the searcher is stuck.
+
+The searcher samples the way Qwen's model card suggests for general tasks, at temperature 1.0 with a presence penalty of 1.5. The
+sealed test of Part H used the card's setting for precise coding, temperature 0.6 without a penalty.
+
+%% code
+# ---- the reader's instructions, and the settings both fresh tests ran with ----
+from qrkit import reading
+
+print("  the reader's system message")
+print(textwrap.fill(reading.READER_SYSTEM, width=104, initial_indent="    ", subsequent_indent="    "))
+print("\n  the reader's task; the slots in braces are filled for every page")
+for line in reading.READER_PROMPTS["facts"].splitlines():
+    print(textwrap.fill(line, width=104, initial_indent="    ", subsequent_indent="      ") if line else "")
+R1, R2, R3 = (RUNS / "vm" / name / "runs_eval" for name in ("reading", "reading2", "reading3"))
+ran = json.loads((R2 / "base_fresh" / "settings.json").read_text(encoding="utf-8"))
+assert ran == json.loads((R3 / "base_more" / "settings.json").read_text(encoding="utf-8")), "both fresh tests ran one harness"
+shown_keys = ("first_pages", "per_search", "depth", "page_tokens", "max_calls", "max_turn", "max_generated", "last_step")
+print("\n  the harness of both fresh tests")
+for k in shown_keys:
+    print(f"    {k:<16}{ran[k]}")
+print("    sampling        " + ", ".join(f"{k} {v}" for k, v in ran["sampling"].items() if k != "repetition_penalty"))
+
+%% code
+# ---- three lines become a note: the parser on replies we wrote ourselves ----
+mine = [
+    "Facts: The bridge opened in 1932 and was designed by a Swiss engineer.\nAnswer: none\nMatch: some",
+    "**Facts:** the club was founded in 1904 in a mining town\n**Answer:** the answer to the question, only if stated\n**Match:** strong",
+    "Facts: nothing on this page fits the clues.\nAnswer: Not stated.\nMatch: none",
+]
+for reply in mine:
+    note_ = reading.parse_note(reply)
+    print(f"  match {note_['match']:<8}answer {note_['answer'] or '(none)':<10}facts {note_['facts'] or '(none)'}")
+
+%% md
+The second reply shows why a parser is needed at all. A very small model sometimes copies the instruction into its answer line,
+and the parser drops such a line. A rehearsal with Qwen3.5-0.8B on a training question showed that before any test ran.
+
+The reader was tested before it was used, on 378 pages from the 24 questions kept for trial: 74 pages that give the answer, 66
+evidence pages and 238 others, each found by a search from OpenResearcher-30B's own log. Two instructions were tried, and a rule
+fixed before the run chose between them. A larger Qwen model, Qwen3.8-27B, read the same pages as a ceiling.
+
+%% code
+# ---- the reader against pages with known labels: the 4B model with two instructions, and a larger Qwen model ----
+reader_t = json.loads((R1 / "reader_test" / "choice_base.json").read_text(encoding="utf-8"))
+ceiling = json.loads((RUNS / "data" / "reader_ceiling.json").read_text(encoding="utf-8"))["Qwen3.8-27B facts"]
+readers = {"4B, facts": reader_t["scores"]["facts"], "4B, clues": reader_t["scores"]["clues"], "Qwen3.8-27B, facts": ceiling}
+measures = [("gold_kept", "answer pages kept"), ("evidence_kept", "evidence pages kept"), ("found", "answer named, on answer pages"),
+            ("other_turned_down", "other pages turned down"), ("false_answer", "other pages given an answer")]
+print(f"  {'':<32}" + "".join(f"{name:>20}" for name in readers))
+print("  " + "-" * 92)
+for key, name in measures:
+    print(f"  {name:<32}" + "".join(f"{r[key]:>20.1%}" for r in readers.values()))
+print(f"  {'pages: answer, evidence, other':<32}" + "".join(f"{', '.join(str(r['n'][k]) for k in ('gold', 'evidence', 'other')):>20}"
+                                                          for r in readers.values()))
+print(f"\n  chosen by the rule: {reader_t['winner']}, and the notes pass its bar: {reader_t['passes']}")
+
+%% code
+# ---- the reader, drawn ----
+fig, ax = plt.subplots(figsize=(9.6, 3.4))
+cols_r = {"4B, facts": F.C1, "4B, clues": "#9cc3ef", "Qwen3.8-27B, facts": F.MUTED}
+width_r = 0.26
+for j, (name, r) in enumerate(readers.items()):
+    xs = [i + (j - 1) * width_r for i in range(len(measures))]
+    ax.bar(xs, [100 * r[k] for k, _ in measures], width=width_r * 0.94, color=cols_r[name], label=name)
+ax.set_xticks(range(len(measures)), [textwrap.fill(n, 18) for _, n in measures], fontsize=8.4)
+ax.set_ylim(0, 105)
+ax.set_ylabel("share of the pages (%)")
+ax.legend(fontsize=8.4, ncols=3, loc="upper center", bbox_to_anchor=(0.5, 1.13))
+fs = readers["4B, facts"]
+finish(fig, "39_reader", f"The 4B reader keeps {fs['gold_kept']:.0%} of the answer pages and turns down {fs['other_turned_down']:.0%} "
+                         f"of the others", sub="pages with known labels from the questions kept for trial; the larger model read the first "
+                                               "40 others only")
+
+%% md
+**The 4B model reads well enough for its notes to be trusted.** With the instruction the rule chose, it keeps 89.2% of the
+pages that give the answer and 84.9% of the evidence pages, names the answer on 62.2% of the answer pages, and turns down 89.5% of
+the other pages. It gives one of those an answer only 1.7% of the time. The second instruction, which asked the model to check
+every clue in turn, lost a third of the answer pages. Qwen3.8-27B keeps more answer pages, 94.6%, and turns down fewer of the
+others, 72.5%, so the small model is the stricter reader of the two.
+
+With a reader like this, the searcher no longer guesses from a preview which page to open. It sees what each page says about the
+question, and before its first call the reader has already written notes on 75 pages.

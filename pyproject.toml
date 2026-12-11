@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qrkit"
+version = "1.0.0"
+description = "OpenResearcher's recipe on Qwen3.5-4B, a second harness, and sealed tests on BrowseComp-Plus"
+readme = "README.md"
+requires-python = ">=3.12"
+license = {text = "MIT"}
+authors = [{name = "Fareed Khan"}]
+dependencies = [
+  "numpy>=2.5",
+  "pandas>=3.1",
+  "pyarrow>=26",
+  "torch>=2.13",
+  "transformers==5.27.0",
+  "tokenizers>=0.23",
+  "huggingface-hub>=2.6",
+  "safetensors>=0.8",
+  "gpt-oss==0.0.9",
+  "bm25s>=0.3.17",
+  "scikit-learn>=1.9",
+  "anthropic>=2.18",
+  "httpx>=0.29",
+  "matplotlib>=3.11",
+  "regex",
+  "structlog",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=9", "pyflakes>=4", "peft==0.22.0"]
+notebook = ["nbformat>=5.11", "nbclient>=0.11", "ipykernel>=7.4"]
+
+[tool.setuptools.packages.find]
+include = ["qrkit*"]
+
+[tool.setuptools.package-data]
+qrkit = ["*.txt"]

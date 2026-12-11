@@ -1,0 +1,60 @@
+%% md
+## 18 · A rehearsal on three questions that never count
+
+**Theory.** Before a machine that bills by the hour runs a sealed test, it should run something that does not
+matter. We set three benchmark questions aside for that. They sit outside the test, they were never scored, and
+the base model worked through them on the first evening, followed by two questions from a separate practice set.
+
+A rehearsal answers questions no unit test can. Does the model use the tools at all? How much does it write in
+one turn? How long does a question take? And what does failure look like? We show ids and counts only.
+
+%% code
+# ---- five unscored questions: what the untrained model did ----
+episodes = [json.loads(x) | {"part": part} for part in ("base_smoke", "base_dev")
+            for x in (night / part / "results.jsonl").read_text(encoding="utf-8").splitlines()]
+print(f"  {'question':>9}{'turns':>7}{'search':>8}{'open':>6}{'find':>6}{'tokens written':>16}{'at the end':>13}{'minutes':>9}   ended by")
+print("  " + "-" * 92)
+for e in episodes:
+    c = e["calls"]
+    print(f"  {e['query_id']:>9}{len(e['turns']):>7}{c.get('search', 0):>8}{c.get('open', 0):>6}{c.get('find', 0):>6}"
+          f"{e['generated_tokens']:>16,}{e['prompt_tokens']:>13,}{e['seconds'] / 60:>9.1f}   {e['end']}")
+quiet = [(agent.stale_searches([set(c["hits"]) for c in e["calls_log"] if "hits" in c])["longest"], e["query_id"]) for e in episodes]
+print("\n  longest stretch of searches that brought back only pages already seen: " + ", ".join(f"{n} on {q}" for n, q in quiet))
+written = np.array([t["tokens"] for e in episodes for t in e["turns"]])
+print(f"  {len(written)} turns: median {np.median(written):.0f} tokens, 99th percentile {np.percentile(written, 99):,.0f}, "
+      f"longest {written.max():,}")
+
+%% code
+# ---- how much the model writes in one turn, and the one that ran away ----
+fig, ax = plt.subplots(figsize=(8.8, 3.0))
+bins = np.logspace(np.log2(8), np.log2(16384), 23, base=2)
+ax.hist(written[written < 4096], bins=bins, color=F.C5)
+ax.hist(written[written >= 4096], bins=bins, color=F.C8)
+ax.set_xscale("log", base=2)
+ax.set_xticks([16, 64, 256, 1024, 4096, 8192], ["16", "64", "256", "1,024", "4,096", "8,192"])
+for x, what, side in ((config.MAX_NEW_TOKENS_PER_TURN, "the limit we set\nafter seeing this", "right"),
+                      (8192, "the limit in\nthe rehearsal", "left")):
+    ax.axvline(x, color=F.INK2, lw=1, ls="--")
+    ax.text(x * (0.94 if side == "right" else 1.07), 27, what, ha=side, fontsize=8, color=F.INK2)
+ax.set_xlabel("tokens written in one turn (log scale)")
+ax.set_ylabel("turns")
+ax.set_xlim(8, 20000)
+runaway = max((t for e in episodes for t in e["turns"]), key=lambda t: t["tokens"])
+share = runaway["tokens"] * runaway["tries"] / sum(e["generated_tokens"] for e in episodes)
+finish(fig, "18_turns", f"One runaway turn, tried {runaway['tries']} times, wrote {share:.0%} of all the tokens of the evening",
+       sub=f"{len(written)} turns of the untrained Qwen3.5-4B on five unscored questions; the red bar is one turn that never "
+           f"stopped thinking")
+
+%% md
+**The untrained model already knows how to browse, and it shows its habits.** It answered four of five
+questions. It searches far more than it opens, and in these five sessions it never once used `find`. The
+teacher's trajectories use all three tools, so this is one place where we can watch the training work.
+
+Question 934 shows how a small model fails. After 66 turns and 98,000 tokens of context, it started a thought
+that never ended and ran into the limit. Our rules gave it three more tries from the same point, and each one
+ran into the limit again. Only one turn in a hundred is longer than about 1,500 tokens, so a limit of 8,192
+protected nothing and cost a third of all the tokens. The first amendment cut the limit to 4,096 tokens per turn, the
+extra tries to one, and the total to 32,768 tokens per question, for both models.
+
+The same question holds a second warning, which we missed that evening. Twenty of its searches in a row brought back nothing but
+pages the model had already been shown. Section 30 comes back to this.

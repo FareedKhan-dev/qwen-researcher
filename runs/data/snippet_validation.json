@@ -1,0 +1,241 @@
+{
+ "configs": {
+  "v1": {
+   "impl": "v1",
+   "rules": {},
+   "items": 20043,
+   "equal": 14143,
+   "rate": 0.7056,
+   "fallbacks": 0,
+   "by_path": {
+    "highlighted": {
+     "items": 17023,
+     "equal": 11200,
+     "rate": 0.6579
+    },
+    "no_match": {
+     "items": 2947,
+     "equal": 2898,
+     "rate": 0.9834
+    },
+    "parse_error": {
+     "items": 73,
+     "equal": 45,
+     "rate": 0.6164
+    }
+   },
+   "pages": 1591,
+   "seconds": 45
+  },
+  "guess": {
+   "impl": "lucene",
+   "rules": {
+    "rules": "guess"
+   },
+   "items": 20043,
+   "equal": 19163,
+   "rate": 0.9561,
+   "fallbacks": 0,
+   "by_path": {
+    "highlighted": {
+     "items": 17023,
+     "equal": 16148,
+     "rate": 0.9486
+    },
+    "no_match": {
+     "items": 2947,
+     "equal": 2942,
+     "rate": 0.9983
+    },
+    "parse_error": {
+     "items": 73,
+     "equal": 73,
+     "rate": 1.0
+    }
+   },
+   "pages": 1591,
+   "seconds": 101
+  },
+  "guess+newline": {
+   "impl": "lucene",
+   "rules": {
+    "rules": "guess",
+    "newline_breaks": true
+   },
+   "items": 20043,
+   "equal": 8768,
+   "rate": 0.4375,
+   "fallbacks": 0,
+   "by_path": {
+    "highlighted": {
+     "items": 17023,
+     "equal": 5756,
+     "rate": 0.3381
+    },
+    "no_match": {
+     "items": 2947,
+     "equal": 2939,
+     "rate": 0.9973
+    },
+    "parse_error": {
+     "items": 73,
+     "equal": 73,
+     "rate": 1.0
+    }
+   },
+   "pages": 1591,
+   "seconds": 99
+  },
+  "guess+digits": {
+   "impl": "lucene",
+   "rules": {
+    "rules": "guess",
+    "digit_starts": true
+   },
+   "items": 20043,
+   "equal": 18528,
+   "rate": 0.9244,
+   "fallbacks": 0,
+   "by_path": {
+    "highlighted": {
+     "items": 17023,
+     "equal": 15512,
+     "rate": 0.9112
+    },
+    "no_match": {
+     "items": 2947,
+     "equal": 2943,
+     "rate": 0.9986
+    },
+    "parse_error": {
+     "items": 73,
+     "equal": 73,
+     "rate": 1.0
+    }
+   },
+   "pages": 1591,
+   "seconds": 84
+  },
+  "guess+any_period": {
+   "impl": "lucene",
+   "rules": {
+    "rules": "guess",
+    "any_after_period": true
+   },
+   "items": 20043,
+   "equal": 18169,
+   "rate": 0.9065,
+   "fallbacks": 0,
+   "by_path": {
+    "highlighted": {
+     "items": 17023,
+     "equal": 15153,
+     "rate": 0.8901
+    },
+    "no_match": {
+     "items": 2947,
+     "equal": 2943,
+     "rate": 0.9986
+    },
+    "parse_error": {
+     "items": 73,
+     "equal": 73,
+     "rate": 1.0
+    }
+   },
+   "pages": 1591,
+   "seconds": 70
+  },
+  "jdk": {
+   "impl": "lucene",
+   "rules": {
+    "rules": "jdk",
+    "first_passage_quirk": false
+   },
+   "items": 20043,
+   "equal": 19259,
+   "rate": 0.9609,
+   "fallbacks": 0,
+   "by_path": {
+    "highlighted": {
+     "items": 17023,
+     "equal": 16244,
+     "rate": 0.9542
+    },
+    "no_match": {
+     "items": 2947,
+     "equal": 2942,
+     "rate": 0.9983
+    },
+    "parse_error": {
+     "items": 73,
+     "equal": 73,
+     "rate": 1.0
+    }
+   },
+   "pages": 1591,
+   "seconds": 66
+  },
+  "jdk+quirk": {
+   "impl": "lucene",
+   "rules": {
+    "rules": "jdk",
+    "first_passage_quirk": true
+   },
+   "items": 20043,
+   "equal": 19384,
+   "rate": 0.9671,
+   "fallbacks": 0,
+   "by_path": {
+    "highlighted": {
+     "items": 17023,
+     "equal": 16367,
+     "rate": 0.9615
+    },
+    "no_match": {
+     "items": 2947,
+     "equal": 2944,
+     "rate": 0.999
+    },
+    "parse_error": {
+     "items": 73,
+     "equal": 73,
+     "rate": 1.0
+    }
+   },
+   "pages": 1591,
+   "seconds": 83
+  },
+  "jdk+quirk+docfreq": {
+   "impl": "lucene",
+   "rules": {
+    "rules": "jdk",
+    "first_passage_quirk": true,
+    "weight_by_doc_freq": true
+   },
+   "items": 20043,
+   "equal": 18935,
+   "rate": 0.9447,
+   "fallbacks": 0,
+   "by_path": {
+    "highlighted": {
+     "items": 17023,
+     "equal": 15919,
+     "rate": 0.9351
+    },
+    "no_match": {
+     "items": 2947,
+     "equal": 2943,
+     "rate": 0.9986
+    },
+    "parse_error": {
+     "items": 73,
+     "equal": 73,
+     "rate": 1.0
+    }
+   },
+   "pages": 1591,
+   "seconds": 65
+  }
+ }
+}
